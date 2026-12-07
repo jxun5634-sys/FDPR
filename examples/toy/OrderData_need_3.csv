@@ -1,0 +1,9 @@
+order_id,reference,origin,destination,set_count,quantity,total_weight_kg,weight_per_item_kg,length_m,width_m,shareable
+E000001,S01,Depot,A,2,2,200,100,1.20,0.80,1
+E000002,S02,Depot,B,3,3,300,100,1.20,0.80,1
+E000003,S03,Depot,C,1,1,100,100,1.20,0.80,1
+E000004,S04,Depot,D,2,2,200,100,1.20,0.80,1
+E000005,S05,Depot,B,3,3,300,100,1.20,0.80,1
+E000006,S06,Depot,C,1,1,100,100,1.20,0.80,1
+E000007,S07,Depot,D,2,2,200,100,1.20,0.80,1
+E000008,S08,Depot,A,3,3,300,100,1.20,0.80,1

@@ -1,0 +1,5 @@
+numpy==2.2.6
+scipy==1.15.3
+highspy==1.12.0
+networkx==3.4.2
+ortools==9.15.6755

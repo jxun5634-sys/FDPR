@@ -1,0 +1,190 @@
+"""Run a fixed-order industrial case with FDPR or a comparison method."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+from fdpr.campaign import REPO, ROOT as FDPR, environment, save, setup, sha
+
+METHODS = ("fdpr", "sa", "ms-br", "ama", "hsa", "hybrid-psi", "hgs-bc", "pyvrp", "ils-sp", "vns")
+NATIVE_PACKING = {"sa", "ms-br", "ama", "hsa"}
+BUILD = REPO / "build"
+
+
+def input_paths(case, method):
+    orders, distances = case / "OrderData_need_3.csv", case / "distance_need_1.csv"
+    setup()
+    from verify_timed import load_contract, rows
+
+    os.environ["FDPR_FIXED_SUBORDERS"] = "1"
+    fixed, matrix = load_contract(orders, distances)
+    records = rows(orders)
+    cities = {order[key] for order in fixed for key in ("start", "end")}
+    if len(fixed) != len(records) or not fixed:
+        raise ValueError("Each order CSV row must describe one nonempty fixed order")
+    if len({row[0] for row in records}) != len(fixed):
+        raise ValueError("Fixed order IDs must be unique")
+    if method == "fdpr" and any(row[10].strip() != "1" or not re.fullmatch(r"E[0-9]+", row[0]) for row in records):
+        raise ValueError("FDPR requires shareable=1 and fixed order IDs such as E000001")
+    if len({order["start"] for order in fixed}) != 1:
+        raise ValueError("All orders must share a depot")
+    if any(not math.isfinite(matrix.get((a, b), math.inf)) or matrix[a, b] <= 0
+           for a in cities for b in cities if a != b):
+        raise ValueError("Distances must cover all distinct city pairs with positive finite values")
+    return orders, distances, len(fixed)
+
+
+def run_fdpr(args, order_count):
+    setup()
+    from budget_clock import capture
+    from hard_budget_pipeline import audit
+
+    env = environment(args.workers)
+    job = dict(input_dir=str(args.input), fixed_order_count=order_count, budget=args.seconds,
+               seed=args.seed, workers=args.workers, active_starts=min(6, args.workers),
+               arm="A3", peer_selection_policy="random_near2")
+    job_path = args.output / "JOB.json"
+    save(job_path, job)
+    command = [sys.executable, str(FDPR / "pipeline.py"), str(job_path), str(args.output / "work")]
+    record = capture(command, env, args.output, args.seconds)
+    os.environ.update(env)
+    result = audit(record, args.input, args.output, env)
+    result.update(cost_units="CNY", method="fdpr")
+    return result
+
+
+def native_command(args, orders, distances):
+    name = args.method
+    seconds, seed = str(args.seconds), str(args.seed)
+    common = [str(BUILD / name), str(orders), str(distances)]
+    geometry = args.geometry or distances
+    if name == "sa":
+        return common + [seed, "10000", seconds]
+    if name == "ms-br":
+        return common + [seed, "0", str(math.ceil(args.seconds)), "1"]
+    if name == "ama":
+        return common + [seed, "0", "0.8", "-0.2"]
+    if name == "hsa":
+        return common + ["--seconds", seconds, "--seed", seed, "--packing-m", "100",
+                         "--temperature", "0.5", "--cooling", "0.93",
+                         "--initial-alpha", "1000", "--initial-beta", "1000"]
+    if name == "hybrid-psi":
+        return common + [seed, "100", "100"]
+    if name in {"hgs-bc", "pyvrp"}:
+        command = common + ["--seed", seed, "--mds-distance", str(geometry),
+                            "--output", str(args.output / "native.json")]
+        return command + ["--single-thread-score", "2462"] if name == "pyvrp" else command
+    return common + [seed, "0"]
+
+
+def run_external(args, orders, distances):
+    method = args.method
+    command = native_command(args, orders, distances)
+    events = args.output / "events"
+    events.mkdir()
+    env = environment(1)
+    env.update(EQ_EVENTS=str(events), EQ_SECONDS=str(args.seconds),
+               EQ_PROGRESS=str(args.output / "PROGRESS.json"),
+               EQ_GEOMETRY=str(args.geometry or distances))
+    started = time.monotonic()
+    env.update(EQ_STARTED=str(started), EQ_DEADLINE_MONOTONIC=str(started + args.seconds))
+    stdout = args.output / "stdout.log"
+    with stdout.open("wb") as log, (args.output / "stderr.log").open("wb") as errors:
+        with subprocess.Popen(command, env=env, cwd=args.output, stdout=log, stderr=errors,
+                              start_new_session=True) as process:
+            try:
+                process.wait(timeout=args.seconds + 1)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    elapsed = time.monotonic() - started
+    payloads = stdout.read_text(encoding="utf-8", errors="replace").splitlines() if method in {"sa", "hsa"} else []
+    payloads.extend(path.read_text(encoding="utf-8") for path in sorted(events.glob("*.json")))
+    candidates = []
+    for payload in payloads:
+        if not payload.lstrip().startswith("{"):
+            continue
+        event = json.loads(payload)
+        timestamp = event.get("solver_elapsed_seconds", event.get("seconds", math.inf))
+        if event.get("event") == "incumbent" and math.isfinite(event["cost"]) and 0 <= timestamp <= args.seconds:
+            candidates.append(event)
+
+    setup()
+    from verify_timed import load_contract, verify
+    from verify_run import Packing, certify
+
+    rejected = []
+    contract = load_contract(orders, distances)
+    packing = None
+    if method == "hsa":
+        from external.hsa.audit import contract as hsa_contract, verify as verify_hsa
+
+        contract = hsa_contract(orders, distances)
+    elif method not in NATIVE_PACKING:
+        packing = Packing()
+    result = dict(method=method, status="no_verified_incumbent", process_returncode=process.returncode,
+                  process_elapsed_seconds=elapsed, incumbent_events=len(candidates), rejected=rejected)
+    for event in sorted(candidates, key=lambda item: item["cost"]):
+        try:
+            if method == "hsa":
+                audit = verify_hsa(event, contract)
+            elif method in NATIVE_PACKING:
+                audit = verify(event, contract)
+            else:
+                event, audit = certify(event, contract, packing)
+        except (ValueError, RuntimeError, IndexError, KeyError) as error:
+            rejected.append(str(error))
+            continue
+        save(args.output / "BEST_CERTIFIED.json", dict(event=event, audit=audit))
+        result.update(status="verified", cost=audit.get("cost", event["cost"]), cost_units="CNY")
+        break
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("method", choices=METHODS)
+    parser.add_argument("--input", type=Path, default=REPO / "examples/toy")
+    parser.add_argument("--geometry", type=Path, help="Optional complete road-distance matrix for MDS")
+    parser.add_argument("--seconds", type=float, required=True)
+    parser.add_argument("--seed", type=int, default=2026092101)
+    parser.add_argument("--workers", type=int, default=1, help="FDPR CPU count. Comparison methods use one CPU.")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        parser.error("--seconds must be finite and positive")
+    if not 0 <= args.seed <= 2147483647:
+        parser.error("--seed must be in 0..2147483647")
+    cpus = sorted(os.sched_getaffinity(0))
+    if not 1 <= args.workers <= len(cpus) or (args.method != "fdpr" and args.workers != 1):
+        parser.error("--workers must fit the current CPU allocation and must be 1 for a comparison method")
+    args.input, args.output = args.input.resolve(), args.output.resolve()
+    if args.geometry:
+        args.geometry = args.geometry.resolve(strict=True)
+    orders, distances, count = input_paths(args.input, args.method)
+    required = [FDPR / "native/bin/decoder_fast.so"]
+    if args.method == "fdpr":
+        required.extend(FDPR / "native/bin" / name for name in ("routeeval.so", "decoder_trace.so"))
+    else:
+        required.append(BUILD / args.method)
+    if missing := [str(path) for path in required if not path.is_file()]:
+        parser.error("Missing build artifacts. Run python build.py. " + ", ".join(missing))
+    os.sched_setaffinity(0, cpus[:args.workers])
+    args.output.mkdir(parents=True, exist_ok=False)
+    save(args.output / "RUN.json", dict(method=args.method, seed=args.seed, case=str(args.input),
+         budget=args.seconds, workers=args.workers, order_sha256=sha(orders), distance_sha256=sha(distances),
+         geometry_sha256=sha(args.geometry or distances)))
+    result = run_fdpr(args, count) if args.method == "fdpr" else run_external(args, orders, distances)
+    save(args.output / "RESULT.json", result)
+    print(json.dumps(result, indent=2))
+    return 0 if result["status"] == "verified" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
