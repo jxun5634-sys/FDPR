@@ -28,6 +28,14 @@ The default input is an [eight-order synthetic case](examples/toy). Use `--input
 
 `RESULT.json` reports the run status. When a solution passes verification, `BEST_CERTIFIED.json` records the solution and its packing certificate. For FDPR, `work/` contains the multistart results, the initial route pool, and the route-pool recourse records. The command exits with a nonzero status if no candidate from within the run budget passes verification.
 
+## Industrial cases
+
+The 48 cases in Section 5.2 and Table S1 are in [`data/industrial/`](data/industrial/). Each case directory uses the paper's case label and contains the two CSV inputs described below. [`cases.csv`](data/industrial/cases.csv) gives the order counts, experimental time budgets in seconds, and SHA-256 hashes of both input files.
+
+```bash
+python run.py fdpr --input data/industrial/G01-class01 --seconds 30 --output runs/fdpr-g01-class01
+```
+
 ## Comparison methods
 
 Pass the corresponding command name as the first argument to `run.py`. Section S3 of the supplement documents the industrial adaptations and settings.
@@ -61,10 +69,11 @@ Prepare the fixed orders before running a solver. The example is for building an
 | [`fdpr/`](fdpr/) | Flexible decoding, multistart search, packing certification, route-pool recourse, and set partitioning |
 | [`external/`](external/) | Nine adapted methods and shared solution verification |
 | [`packing/`](packing/) | Shared two-dimensional packing routines |
+| [`data/industrial/`](data/industrial/) | The 48 industrial cases used in the paper |
 | [`examples/toy/`](examples/toy/) | Synthetic fixed orders and road distances |
 | [`build.py`](build.py), [`run.py`](run.py) | Linux build and single-case run entry points |
 
-The repository contains the source and example input for the industrial comparison. The classical benchmark experiments use a separate entry point. Build artifacts and run outputs are generated locally, and solver dependencies are installed through system packages and the Python environment.
+The classical benchmark experiments use a separate entry point. Build artifacts and run outputs are generated locally, and solver dependencies are installed through system packages and the Python environment.
 
 ## Third-party code
 
