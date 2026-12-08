@@ -79,4 +79,4 @@ The classical benchmark experiments use a separate entry point. Build artifacts 
 
 The HGS-BC and PyVRP sources include their upstream licenses. [HGS-BC archive](https://github.com/INFORMSJoC/2022.0048/tree/78340671e48441a8173be6166fc80d7281b44e93) · [PyVRP archive](https://github.com/INFORMSJoC/2023.0055/tree/3c4679e3471461f8f0d07af741daaeecdd71e578)
 
-The shared packing code includes RectangleBinPack with its original notices. CBC, HiGHS, OR-Tools, NumPy, and SciPy are installed under their respective licenses. This repository is for private research use.
+The shared packing code includes RectangleBinPack with its original notices. CBC, HiGHS, OR-Tools, NumPy, and SciPy are installed under their respective licenses.
