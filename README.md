@@ -38,7 +38,7 @@ python run.py fdpr --input data/industrial/G01-class01 --seconds 30 --output run
 
 ## Comparison methods
 
-Pass the corresponding command name as the first argument to `run.py`. Section S3 of the supplement documents the industrial adaptations and settings.
+Pass the corresponding command name as the first argument to `run.py`. The supplement documents the industrial adaptations and parameter settings.
 
 | Method | Command | Source directory |
 | --- | --- | --- |
