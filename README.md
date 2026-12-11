@@ -30,7 +30,7 @@ The default input is an [eight-order synthetic case](examples/toy). Use `--input
 
 ## Industrial cases
 
-The 48 cases in Section 5.2 and Table S1 are in [`data/industrial/`](data/industrial/). Each case directory uses the paper's case label and contains the two CSV inputs described below. [`cases.csv`](data/industrial/cases.csv) gives the order counts, experimental time budgets in seconds, and SHA-256 hashes of both input files.
+The 48 cases in Section 5.2 and Table S3 are in [`data/industrial/`](data/industrial/). Each case directory uses the paper's case label and contains the two CSV inputs described below. [`cases.csv`](data/industrial/cases.csv) gives the order counts, experimental time budgets in seconds, and SHA-256 hashes of both input files.
 
 ```bash
 python run.py fdpr --input data/industrial/G01-class01 --seconds 30 --output runs/fdpr-g01-class01
