@@ -57,7 +57,9 @@ def external(event, orders, distances, own_kernel=False):
 
 def own(event,orders,distances):
     raw={row[0]:row for row in rows(orders)}
-    fixed,dm=load_contract(orders,distances)
+    from open_paths import get_paths
+    paths = get_paths(orders, distances)
+    fixed,_=load_contract(orders,distances)
     # Fixed chunks may occur on different routes; match by original ID and
     # quantity, never split a fixed chunk during verification.
     indices=collections.defaultdict(list)
@@ -90,14 +92,7 @@ def own(event,orders,distances):
             for key,quantity in route['packing_order']:packing_items[key]+=int(quantity)
             if dict(packing_items)!=dict(items):raise ValueError('packing manifest differs from route items')
             packing_sequence=list(dict.fromkeys(key for key,_ in route['packing_order']))
-        remaining=sequence[:];ordered=[];previous=next(iter(raw.values()))[2]
-        distance=0.0
-        # This is the decoder's specified nearest-neighbour route order, with
-        # its existing insertion-order tie convention. No optimization added.
-        while remaining:
-            j=min(range(len(remaining)),key=lambda j:0 if previous==raw[remaining[j]][3] else dm[previous,raw[remaining[j]][3]])
-            key=remaining.pop(j);dest=raw[key][3]
-            distance+=0 if previous==dest else dm[previous,dest];previous=dest;ordered.append(key)
+        distance, ordered = paths.lookup(sequence, verify=True)
         assigned=[];per_key={}
         for key in ordered:
             quantity=int(items[key]);covered[key]+=quantity
@@ -113,12 +108,12 @@ def own(event,orders,distances):
         total+=cost;normalized.append(dict(vehicle_index=vi,customers=assigned,
                                           packing_customers=[i for key in packing_sequence for i in per_key[key]]))
     if dict(covered)!={k:int(r[5]) for k,r in raw.items()}:raise ValueError('pallet coverage mismatch')
-    if abs(total-event['cost'])>.1:raise ValueError(f'own objective mismatch: {total} vs {event["cost"]}')
+    if not math.isclose(total,event['cost'],rel_tol=0,abs_tol=1e-5):raise ValueError(f'own objective mismatch: {total} vs {event["cost"]}')
     normalized_event=dict(event='incumbent',customers=len(fixed),cost=total,routes=normalized,
                           producer_cost=event['cost'],phase=event.get('phase'))
     result,check=external(normalized_event,orders,distances,own_kernel=True)
     check['producer_cost_delta']=total-event['cost']
-    check['numeric_tolerance']=.1
+    check['numeric_tolerance']=1e-5
     return result,check
 
 

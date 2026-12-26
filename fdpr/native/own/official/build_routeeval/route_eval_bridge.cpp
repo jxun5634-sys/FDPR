@@ -1,3 +1,5 @@
+#include "open_paths.hpp"
+#include <memory>
 // Standalone route evaluation has no decoder bookkeeping context.
 bool g_fast_context_bookkeeping = false;
 #include "combo_car.h"
@@ -30,14 +32,9 @@ bool g_fast_context_bookkeeping = false;
 
 namespace {
 
-struct CostDistance {
-    std::string start;
-    std::string end;
-    double distance;
-};
-
 struct RouteEvalContext {
-    std::vector<CostDistance> distances;
+    fdpr_paths::Table paths;
+    explicit RouteEvalContext(const fdpr_paths::View& view) : paths(view) {}
     std::vector<orderdata> share_orders;
     std::vector<cartype> vehicle_types;
     std::string last_detail;
@@ -51,32 +48,7 @@ void WriteError(char* error, int capacity, const std::string& message) {
 
 bool LoadContext(RouteEvalContext& context, const char* distance_path,
                  const char* order_path, std::string& error) {
-    std::ifstream distance_file(distance_path);
-    if (!distance_file) {
-        error = "cannot open distance CSV";
-        return false;
-    }
     std::string line;
-    std::getline(distance_file, line);
-    while (std::getline(distance_file, line)) {
-        std::stringstream row(line);
-        std::string start;
-        std::string end;
-        std::string distance_text;
-        std::getline(row, start, ',');
-        std::getline(row, end, ',');
-        std::getline(row, distance_text, ',');
-        if (start.empty() || end.empty() || distance_text.empty()) continue;
-        CostDistance distance;
-        distance.start = start;
-        distance.end = end;
-        distance.distance =
-            std::strtod(distance_text.c_str(), nullptr);
-        context.distances.push_back(distance);
-        std::swap(distance.start, distance.end);
-        context.distances.push_back(distance);
-    }
-
     context.vehicle_types.push_back({16.5f, 16.1f, 2.5f, 27000, 10});
     context.vehicle_types.push_back({12.5f, 12.1f, 2.5f, 24000, 9});
     context.vehicle_types.push_back({9.6f, 9.1f, 2.3f, 14000, 6.5f});
@@ -116,53 +88,8 @@ bool LoadContext(RouteEvalContext& context, const char* distance_path,
         error = "the order CSV contains no shareable orders";
         return false;
     }
+    context.paths.bind(context.share_orders);
     return true;
-}
-
-double LookupDistance(const RouteEvalContext& context, const std::string& start,
-                      const std::string& end) {
-    if (start == end) return 0.0;
-    for (const auto& distance : context.distances) {
-        if (distance.start == start && distance.end == end) {
-            return distance.distance;
-        }
-    }
-    return std::numeric_limits<double>::infinity();
-}
-
-double NearestNeighborDistance(
-    const RouteEvalContext& context,
-    const std::vector<int>& order_indices) {
-    if (order_indices.empty()) return 0.0;
-    std::string current =
-        context.share_orders[static_cast<size_t>(order_indices.front())].start;
-    std::vector<bool> visited(order_indices.size(), false);
-    double total = 0.0;
-    for (size_t step = 0; step < order_indices.size(); ++step) {
-        size_t best = order_indices.size();
-        double best_distance = std::numeric_limits<double>::infinity();
-        for (size_t candidate = 0; candidate < order_indices.size();
-             ++candidate) {
-            if (visited[candidate]) continue;
-            const auto& order = context.share_orders[
-                static_cast<size_t>(order_indices[candidate])];
-            const double distance =
-                LookupDistance(context, current, order.end);
-            if (distance < best_distance) {
-                best_distance = distance;
-                best = candidate;
-            }
-        }
-        if (best == order_indices.size() ||
-            !std::isfinite(best_distance)) {
-            return std::numeric_limits<double>::infinity();
-        }
-        visited[best] = true;
-        total += best_distance;
-        current = context.share_orders[
-            static_cast<size_t>(order_indices[best])].end;
-    }
-    return total;
 }
 
 struct FullPallet {
@@ -397,18 +324,18 @@ bool PassesProjectionAreaBound(
 
 extern "C" {
 
-POC_EXPORT void* route_context_create(
+POC_EXPORT void* route_context_create_exact(const fdpr_paths::View* paths,
     const char* distance_path, const char* order_path, char* error,
     int error_capacity) {
     try {
-        auto* context = new RouteEvalContext();
+        if (!paths) throw std::invalid_argument("missing exact open-path table");
+        auto context = std::make_unique<RouteEvalContext>(*paths);
         std::string message;
         if (!LoadContext(*context, distance_path, order_path, message)) {
-            delete context;
             WriteError(error, error_capacity, message);
             return nullptr;
         }
-        return context;
+        return context.release();
     } catch (const std::exception& exception) {
         WriteError(error, error_capacity, exception.what());
         return nullptr;
@@ -448,7 +375,7 @@ POC_EXPORT int route_context_evaluate(
         WriteError(error, error_capacity, "null argument");
         return 1;
     }
-    if (fragment_count < 1 ||
+    if (fragment_count < 1 || fragment_count > 4 ||
         OrderCapExceeded(static_cast<size_t>(fragment_count))) {
         WriteError(error, error_capacity,
                    "fragment_count exceeds the max orders per vehicle");
@@ -491,8 +418,10 @@ POC_EXPORT int route_context_evaluate(
                 static_cast<double>(order.widthpertuo);
         }
 
-        const double distance =
-            NearestNeighborDistance(*context, indices);
+        int cities[4];
+        for (int i = 0; i < fragment_count; ++i)
+            cities[i] = context->paths.order_city(indices[i]);
+        const double distance = context->paths.distance(cities, fragment_count);
         if (!std::isfinite(distance)) {
             WriteError(error, error_capacity,
                        "missing direct distance for route");

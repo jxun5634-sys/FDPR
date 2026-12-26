@@ -4,6 +4,8 @@ import math
 import re
 import subprocess
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fdpr.campaign import save, sha
 from verify_run import Packing, certify
@@ -11,7 +13,15 @@ from verify_timed import load_contract, verify
 
 
 def run_and_verify(args, command, env, orders, distances):
+    with TemporaryDirectory(prefix="industrial-paths-") as tmp:
+        return _run(args, command, env, orders, distances, Path(tmp) / "paths.bin")
+
+
+def _run(args, command, env, orders, distances, table_file):
     output = args.output
+    use_paths = args.method in {"sa", "ms-br", "ama", "ils-br"}
+    if use_paths:
+        from open_paths import ENV, OpenPaths
     events = output / "events"
     stdout = output / "stdout.log"
     stderr = output / "stderr.log"
@@ -44,7 +54,7 @@ def run_and_verify(args, command, env, orders, distances):
                 if line.startswith(b"{"):
                     observe(json.loads(line))
         else:
-            # AMA and MS-BR atomically rename each completed event. Keep only
+            # The other solvers atomically rename each completed event. Keep only
             # the best full layout and a compact record of all improvements.
             for path in events.glob("*.json"):
                 observe(json.loads(path.read_bytes()))
@@ -52,6 +62,11 @@ def run_and_verify(args, command, env, orders, distances):
 
     with stdout.open("wb") as log, stdout.open("rb") as stream, stderr.open("wb") as errors:
         started = time.monotonic()
+        if use_paths:
+            paths = OpenPaths(orders, distances, table_file, build=True)
+            paths.export_index(table_file)
+            env[ENV] = str(table_file)
+            save(output / "OPEN_PATH_TABLE.json", paths.receipt)
         env.update(EQ_STARTED=str(started), EQ_DEADLINE_MONOTONIC=str(started + args.seconds))
         with subprocess.Popen(command, env=env, cwd=output, stdout=log, stderr=errors) as process:
             try:
@@ -75,9 +90,11 @@ def run_and_verify(args, command, env, orders, distances):
     result = dict(method=args.method, status="no_verified_incumbent", process_returncode=process.returncode,
                   process_elapsed_seconds=elapsed, incumbent_events=len(history), rejected=[],
                   packing_policy="FDPR_COMBO", binary_sha256=sha(command[0]))
+    if use_paths:
+        result.update(routing=paths.receipt["schema"], open_paths=paths.receipt)
     counts = re.findall(r"^COMBO (\d+) (\d+) (\d+) (\d+)$", stderr.read_text(errors="replace"), re.M)
     if process.returncode or len(counts) != 1:
-        result.update(status="solver_error", rejected=["Check stderr.log and rebuild the four solvers"])
+        result.update(status="solver_error", rejected=["Check stderr.log and rebuild the industrial solvers"])
         return result
     queries, packed, unknown, area = map(int, counts[0])
     result["loading"] = dict(queries=queries, packed=packed, unknown=unknown, area_reject=area)
@@ -88,6 +105,13 @@ def run_and_verify(args, command, env, orders, distances):
         if not packed or queries != packed + unknown + area:
             raise ValueError("Inconsistent packing counters")
         contract = load_contract(orders, distances)
+        if use_paths:
+            ids = list(paths.order_index)
+            for route in best["routes"]:
+                actual = [ids[i] for i in route["customers"]]
+                _, expected = paths.lookup(actual, verify=True)
+                if actual != expected:
+                    raise ValueError("incumbent does not use the canonical shortest open path")
         submitted = verify(best, contract)
         replay, audit = certify(best, contract, Packing())
         if submitted["cost"] != audit["cost"] or any(

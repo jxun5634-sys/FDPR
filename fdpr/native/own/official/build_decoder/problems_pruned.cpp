@@ -1,3 +1,4 @@
+#include "open_paths.hpp"
 unsigned long long g_route_failure_mask_skips=0;
 #include "fdpr_profile.h"
 #include "combo_car.h"
@@ -98,23 +99,11 @@ double GetDistance(
 
 
 double GetDistance(const string&,const string&,const vector<distancedata>&);
-// Distance lookup and ordered NN geometry are deterministic and independent
-// of the target vehicle. Float input, tie order, summation order, and merge
-// counting match DynamicRouteCostBaseline. Packing decisions are untouched.
+// All pricing, including the compact candidate path, reads one exact table.
 namespace {
 struct FastGeometryKey {
     std::array<int,5> ids;
-    bool operator==(const FastGeometryKey& o) const { return ids == o.ids; }
 };
-struct FastGeometryHash {
-    size_t operator()(const FastGeometryKey& k) const {
-        size_t h=1469598103934665603ULL;
-        for(int id:k.ids) h=(h^static_cast<unsigned>(id))*1099511628211ULL;
-        return h;
-    }
-};
-std::vector<double> fast_distance;
-std::vector<double> fast_final_distance;
 size_t fast_city_count=0;
 std::vector<std::array<int,2>> early_physical_dimensions;
 bool fast_unique_fixed_orders=false;
@@ -176,80 +165,26 @@ void InitializeIncomingClasses(const std::vector<orderdata>& orders){
 }
 
 unsigned fast_geometry_version=0;
-std::unordered_map<FastGeometryKey,double,FastGeometryHash> fast_geometry_cache;
-
-int dense_geometry_origin=-1;
-std::vector<double> dense_geometry_2,dense_geometry_3;
-std::vector<std::vector<double>> dense_geometry_4;
-size_t dense_geometry_slices=0;
-double* DenseGeometrySlot(const FastGeometryKey& key,size_t n){
-    if(!FDPR_FROZEN_FLAG("FDPR_FAST_DENSE_GEOMETRY") || key.ids[0]!=dense_geometry_origin || dense_geometry_origin<0)return nullptr;
-    size_t a=static_cast<size_t>(key.ids[1]);
-    if(n==1)return &fast_distance[static_cast<size_t>(dense_geometry_origin)*fast_city_count+a];
-    size_t b=static_cast<size_t>(key.ids[2]);
-    size_t pair=a*fast_city_count+b;
-    if(n==2)return &dense_geometry_2[pair];
-    size_t c=static_cast<size_t>(key.ids[3]);
-    size_t triple=pair*fast_city_count+c;
-    if(n==3)return &dense_geometry_3[triple];
-    auto& slice=dense_geometry_4[triple];
-    if(slice.empty()){
-        // Bound materialized slices at 64 MiB; fall back to the original map.
-        if(dense_geometry_slices*fast_city_count*sizeof(double)>=64ULL*1024*1024)return nullptr;
-        slice.assign(fast_city_count,std::numeric_limits<double>::quiet_NaN());++dense_geometry_slices;
-    }
-    return &slice[static_cast<size_t>(key.ids[4])];
-}
-
 bool FastGeometryEnabled() {
     static const bool enabled=[](){const char* s=std::getenv("FDPR_FAST_GEOMETRY");return s && std::string(s)=="1";}();
     return enabled;
 }
 }
-void InitializeFastGeometry(const std::vector<distancedata>& distances, std::vector<orderdata>& orders) {
-    if(!FastGeometryEnabled())return;
-    std::unordered_map<std::string,int> city_ids,order_ids;
-    std::vector<std::string> cities;
-    auto city=[&](const std::string& s){
-        auto it=city_ids.find(s); if(it!=city_ids.end())return it->second;
-        int id=static_cast<int>(cities.size()); cities.push_back(s);city_ids.emplace(s,id);return id;
-    };
-    int input_index=0;
-    for(auto& o:orders){
-        o.accel_input=input_index++;
-        o.accel_start=city(o.start);o.accel_end=city(o.end);
-        auto [it,inserted]=order_ids.emplace(o.ordernum,static_cast<int>(order_ids.size()));
-        o.accel_order=it->second;
+void InitializeFastGeometry(const fdpr_paths::Table& paths, std::vector<orderdata>& orders) {
+    std::unordered_map<std::string, int> order_ids;
+    int input_index = 0;
+    for (auto& o : orders) {
+        o.accel_input = input_index++;
+        o.accel_start = paths.depot();
+        o.accel_end = paths.city(o.end);
+        o.accel_order = order_ids.emplace(o.ordernum, static_cast<int>(order_ids.size())).first->second;
     }
     fast_unique_fixed_orders=order_ids.size()==orders.size() && FDPR_FROZEN_FLAG("FDPR_FIXED_SUBORDERS") &&
         std::all_of(orders.begin(),orders.end(),[](const orderdata& o){return !o.devisionflag && o.tuoleft==o.tuonum;});
     InitializeIncomingClasses(orders);
     early_physical_dimensions.assign(orders.size(),std::array<int,2>{0,0});
-    fast_city_count=cities.size();fast_distance.resize(fast_city_count*fast_city_count);
-    for(size_t i=0;i<fast_city_count;++i)for(size_t j=0;j<fast_city_count;++j)
-        fast_distance[i*fast_city_count+j]=GetDistance(distances,cities[i],cities[j]);
-    fast_final_distance.clear();
-    if(FDPR_FROZEN_FLAG("FDPR_FAST_FINAL_COST")){
-        // This overload selects the first symmetric distance record. Preserve
-        // it independently of the construction cost lookup's overload.
-        fast_final_distance.resize(fast_city_count*fast_city_count);
-        for(size_t i=0;i<fast_city_count;++i)for(size_t j=0;j<fast_city_count;++j)
-            fast_final_distance[i*fast_city_count+j]=GetDistance(cities[i],cities[j],distances);
-    }
-    ++fast_geometry_version;fast_geometry_cache.clear();fast_geometry_cache.reserve(16384);
-
-    dense_geometry_origin=-1;dense_geometry_slices=0;
-    dense_geometry_2.clear();dense_geometry_3.clear();dense_geometry_4.clear();
-    if(FDPR_FROZEN_FLAG("FDPR_FAST_DENSE_GEOMETRY") && fast_city_count<=128 && !orders.empty()){
-        int origin=orders.front().accel_start;
-        if(std::all_of(orders.begin(),orders.end(),[&](const orderdata& o){return o.accel_start==origin;})){
-            dense_geometry_origin=origin;
-            dense_geometry_2.assign(fast_city_count*fast_city_count,std::numeric_limits<double>::quiet_NaN());
-            dense_geometry_3.assign(fast_city_count*fast_city_count*fast_city_count,std::numeric_limits<double>::quiet_NaN());
-            dense_geometry_4.resize(fast_city_count*fast_city_count*fast_city_count);
-        }
-    }
-
+    fast_city_count = paths.depot() + 1;
+    ++fast_geometry_version;
 }
 
 namespace {
@@ -376,95 +311,25 @@ car MakeCostOnlyRoute(
 	return result;
 }
 
-double DynamicRouteCostBaseline(
-	const car& route,
-	const vector<distancedata>& DistanceVec)
-{
-	if (route.orderseq.empty()) return 0.0;
-
-	string current = route.orderseq.front().start;
-	vector<bool> visited(route.orderseq.size(), false);
-	set<string> distinct_orders;
-	double distance = 0.0;
-
-	for (size_t step = 0; step < route.orderseq.size(); ++step) {
-		size_t best_index = route.orderseq.size();
-		double best_distance = std::numeric_limits<double>::infinity();
-		for (size_t index = 0; index < route.orderseq.size(); ++index) {
-			if (visited[index]) continue;
-			const double candidate =
-				GetDistance(DistanceVec, current, route.orderseq[index].end);
-			if (candidate < best_distance) {
-				best_distance = candidate;
-				best_index = index;
-			}
-		}
-		if (best_index == route.orderseq.size() ||
-			!std::isfinite(best_distance)) {
-			return std::numeric_limits<double>::infinity();
-		}
-		visited[best_index] = true;
-		distance += best_distance;
-		current = route.orderseq[best_index].end;
-		distinct_orders.insert(route.orderseq[best_index].ordernum);
-	}
-
-	const double merge_fee = distinct_orders.empty()
-		? 0.0
-		: 500.0 * static_cast<double>(distinct_orders.size() - 1);
-	return distance * route.thiscartype.cost + merge_fee;
-}
-double FastRouteCost(const car& route, const cartype& target, const orderdata* appended) {
-    const size_t n=route.orderseq.size()+(appended?1:0);
-    if(n==0)return 0.0;
-    const orderdata* items[4];
-    for(size_t i=0;i<route.orderseq.size();++i)items[i]=&route.orderseq[i];
-    if(appended)items[n-1]=appended;
-    FastGeometryKey key;key.ids.fill(-1);key.ids[0]=items[0]->accel_start;
-    size_t distinct=0;
-    for(size_t i=0;i<n;++i){
-        key.ids[i+1]=items[i]->accel_end;
-        bool duplicate=false;
-        for(size_t j=0;j<i;++j)if(items[i]->accel_order==items[j]->accel_order){duplicate=true;break;}
-        if(!duplicate)++distinct;
+double ExactRouteCost(const car& route, const cartype& target, const orderdata* appended) {
+    const size_t n = route.orderseq.size() + (appended ? 1 : 0);
+    if (!n) return 0.0;
+    if (n > 4) throw std::invalid_argument("more than four fixed orders");
+    const auto& paths = fdpr_paths::active();
+    int cities[4];
+    for (size_t i = 0; i < n; ++i) {
+        const auto& o = i < route.orderseq.size() ? route.orderseq[i] : *appended;
+        cities[i] = o.accel_end >= 0 ? o.accel_end : paths.city(o.end);
     }
-    double distance=0;
-    const bool route_hit=!appended && route.accel_geometry_version==fast_geometry_version && route.accel_geometry_key==key.ids;
-    double* dense_slot=route_hit?nullptr:DenseGeometrySlot(key,n);
-    auto cached=(route_hit || dense_slot) ? fast_geometry_cache.end() : fast_geometry_cache.find(key);
-    if(route_hit)distance=route.accel_geometry_distance;
-    else if(dense_slot && !std::isnan(*dense_slot))distance=*dense_slot;
-    else if(cached!=fast_geometry_cache.end())distance=cached->second;
-    else {
-        bool visited[4]={};int current=key.ids[0];
-        for(size_t step=0;step<n;++step){
-            size_t best=n;double best_distance=std::numeric_limits<double>::infinity();
-            for(size_t i=0;i<n;++i)if(!visited[i]){
-                const double candidate=fast_distance[static_cast<size_t>(current)*fast_city_count+key.ids[i+1]];
-                if(candidate<best_distance){best_distance=candidate;best=i;}
-            }
-            if(best==n || !std::isfinite(best_distance))return std::numeric_limits<double>::infinity();
-            visited[best]=true;distance+=best_distance;current=key.ids[best+1];
-        }
-        if(fast_geometry_cache.size()>=250000)fast_geometry_cache.clear();
-        if(dense_slot)*dense_slot=distance;else fast_geometry_cache.emplace(key,distance);
-    }
-    if(!appended){route.accel_geometry_key=key.ids;route.accel_geometry_version=fast_geometry_version;route.accel_geometry_distance=distance;}
-    const double merge_fee=distinct?500.0*static_cast<double>(distinct-1):0.0;
-    return distance*target.cost+merge_fee;
+    return paths.distance(cities, n) * target.cost + 500.0 * (n - 1);
 }
-bool CanUseFastGeometry(const car& route, const orderdata* appended=nullptr) {
-    if(!FastGeometryEnabled() || fast_city_count==0 || route.orderseq.size()+(appended?1:0)>4)return false;
-    for(const auto& o:route.orderseq)if(o.accel_start<0 || o.accel_end<0 || o.accel_order<0)return false;
-    return !appended || (appended->accel_start>=0 && appended->accel_end>=0 && appended->accel_order>=0);
+
+double DynamicRouteCost(const car& route, const vector<distancedata>&) {
+    return ExactRouteCost(route, route.thiscartype, nullptr);
 }
-double DynamicRouteCost(const car& route,const vector<distancedata>& distances) {
-    if(CanUseFastGeometry(route))return FastRouteCost(route,route.thiscartype,nullptr);
-    return DynamicRouteCostBaseline(route,distances);
-}
-double DynamicAppendRouteCost(const car& route,const cartype& target,const orderdata& order,int quantity,const vector<distancedata>& distances) {
-    if(CanUseFastGeometry(route,&order))return FastRouteCost(route,target,&order);
-    return DynamicRouteCostBaseline(MakeCostOnlyRoute(route,target,order,quantity),distances);
+double DynamicAppendRouteCost(const car& route, const cartype& target, const orderdata& order,
+                              int, const vector<distancedata>&) {
+    return ExactRouteCost(route, target, &order);
 }
 
 
@@ -807,7 +672,7 @@ bool TryFrozenBlockRepack(
 		}
 		if (feasible) {
 			// Packing order and visiting order are separate decisions.  Preserve
-			// the decoder's manifest; DynamicRouteCost performs its own NN tour.
+			// the decoder's manifest; travel is priced by destination set.
 			trial.orderseq = manifest;
 			repacked = std::move(trial);
 			return true;
@@ -1687,23 +1552,8 @@ void RetireCompactRoute(size_t index){
     compact_live_routes.pop_back();compact_live_position[index]=std::numeric_limits<size_t>::max();
 }
 void InvalidateCompactSummary(size_t index){if(index<compact_summaries.size())compact_summaries[index].valid=false;}
-double CompactDistance(const FastGeometryKey& key,size_t n) {
-    double* dense_slot=DenseGeometrySlot(key,n);
-    if(dense_slot && !std::isnan(*dense_slot))return *dense_slot;
-    auto cached=dense_slot?fast_geometry_cache.end():fast_geometry_cache.find(key);
-    if(cached!=fast_geometry_cache.end())return cached->second;
-    bool visited[4]={};int current=key.ids[0];double distance=0;
-    for(size_t step=0;step<n;++step){
-        size_t best=n;double best_distance=std::numeric_limits<double>::infinity();
-        for(size_t i=0;i<n;++i)if(!visited[i]){
-            const double candidate=fast_distance[static_cast<size_t>(current)*fast_city_count+key.ids[i+1]];
-            if(candidate<best_distance){best_distance=candidate;best=i;}
-        }
-        if(best==n || !std::isfinite(best_distance))return std::numeric_limits<double>::infinity();
-        visited[best]=true;distance+=best_distance;current=key.ids[best+1];
-    }
-    if(fast_geometry_cache.size()>=250000)fast_geometry_cache.clear();
-    if(dense_slot)*dense_slot=distance;else fast_geometry_cache.emplace(key,distance);return distance;
+double CompactDistance(const FastGeometryKey& key, size_t n) {
+    return fdpr_paths::active().distance(key.ids.data() + 1, n);
 }
 
 DynamicVehicleAction SelectDynamicVehicleActionBounded(
@@ -2423,67 +2273,9 @@ double FinalizeRoutesAndCalculateCost(
 	const vector<cartype>& vehicle_types,
 	const vector<distancedata>& distances)
 {
-	AdjustRoutesWithGlobalPalletSkyline(routes, vehicle_types);
-	double total_cost = 0.0;
-	for (auto& route : routes) {
-        const bool indexed = g_fast_context_bookkeeping && fast_unique_fixed_orders &&
-            FDPR_FROZEN_FLAG("FDPR_FAST_FINAL_COST") && route.orderseq.size()<=4 &&
-            !fast_final_distance.empty() && std::all_of(route.orderseq.begin(),route.orderseq.end(),[](const orderdata& o){
-                return o.accel_start>=0 && o.accel_end>=0 && static_cast<size_t>(o.accel_start)<fast_city_count && static_cast<size_t>(o.accel_end)<fast_city_count;
-            });
-        if(indexed){
-            route.order_cost.clear();
-            unsigned remaining=(1u<<route.orderseq.size())-1u;
-            int current=route.orderseq.empty()?0:route.orderseq.front().accel_start;
-            while(remaining){
-                double best_distance=1e9;size_t best_index=route.orderseq.size();
-                // Ascending original order preserves strict-comparison ties.
-                for(unsigned pending=remaining;pending;pending&=pending-1){
-                    size_t i=std::countr_zero(pending);
-                    double distance=fast_final_distance[static_cast<size_t>(current)*fast_city_count+route.orderseq[i].accel_end];
-                    if(distance<best_distance){best_distance=distance;best_index=i;}
-                }
-                if(best_index==route.orderseq.size())throw std::runtime_error("missing distance while rebuilding final route cost");
-                const double merge_fee=route.order_cost.empty()?0.0:500.0;
-                route.order_cost.push_back(best_distance*route.thiscartype.cost+merge_fee);
-                current=route.orderseq[best_index].accel_end;remaining&=~(1u<<best_index);
-            }
-            total_cost+=accumulate(route.order_cost.begin(),route.order_cost.end(),0.0);
-            continue;
-        }
-		vector<orderdata> unvisited = route.orderseq;
-		string current_position =
-			unvisited.empty() ? string() : unvisited.front().start;
-		unordered_set<string> charged_orders;
-		route.order_cost.clear();
-		while (!unvisited.empty()) {
-			double best_distance = 1e9;
-			size_t best_index = unvisited.size();
-			for (size_t i = 0; i < unvisited.size(); ++i) {
-				const double distance =
-					GetDistance(current_position, unvisited[i].end, distances);
-				if (distance < best_distance) {
-					best_distance = distance;
-					best_index = i;
-				}
-			}
-			if (best_index == unvisited.size()) {
-				throw std::runtime_error(
-					"missing distance while rebuilding final route cost: " +
-					current_position + " -> " + unvisited.front().end);
-			}
-			const bool new_original_order =
-				charged_orders.insert(unvisited[best_index].ordernum).second;
-			const double merge_fee =
-				new_original_order && charged_orders.size() > 1 ? 500.0 : 0.0;
-			route.order_cost.push_back(
-				best_distance * route.thiscartype.cost + merge_fee);
-			current_position = unvisited[best_index].end;
-			unvisited.erase(unvisited.begin() + best_index);
-		}
-		total_cost +=
-			accumulate(route.order_cost.begin(), route.order_cost.end(), 0.0);
-	}
+    AdjustRoutesWithGlobalPalletSkyline(routes, vehicle_types);
+    double total_cost = 0.0;
+    for (auto& route : routes) total_cost += fdpr_paths::active().finalize(route);
 	return total_cost;
 }
 
@@ -2897,85 +2689,6 @@ double CalcCarTotalCost(const car& c) {
 // 锟斤拷锟斤拷锟斤拷锟教拷锟斤拷锟斤拷锟斤拷锟斤拷锟侥讹拷锟斤拷锟斤拷锟斤拷 + 锟斤拷路锟斤拷锟斤拷锟杰成憋拷
 // 锟斤拷锟戒：锟斤拷锟斤拷始锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟饺拷锟斤拷锟斤拷拢锟斤拷亩锟教拷锟斤拷锟斤拷锟斤拷锟斤拷
 // 锟斤拷锟侥ｏ拷锟斤拷锟斤拷锟斤拷前位锟斤拷 锟斤拷 锟斤拷锟斤拷锟秸点」锟侥撅拷锟斤拷选锟斤拷锟斤拷锟斤拷锟斤拷嵌锟斤拷锟斤拷锟斤拷
-pair<vector<orderdata>, double> DynamicNearestNeighborSort_Ningde(
-	const string& car_start, // 锟教讹拷为锟斤拷锟斤拷
-	const vector<orderdata>& origin_orders,
-	const vector<distancedata>& DistanceVec,
-	double unit_cost) {
-
-	vector<orderdata> unvisited_orders = origin_orders;
-	vector<orderdata> sorted_orders;
-	double new_total_cost = 0.0;
-	string current_pos = car_start;
-
-	//cout << "锟斤拷锟斤拷锟斤拷始锟斤拷锟斤拷锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷锟绞硷拷锟斤拷锟绞嘉伙拷茫锟? << current_pos << endl;
-
-	while (!unvisited_orders.empty()) {
-		double min_dist = 1e9;
-		int min_index = -1;
-
-		// 锟斤拷锟斤拷锟睫改ｏ拷锟斤拷锟斤拷未锟斤拷锟绞讹拷锟斤拷锟斤拷选锟斤拷锟斤拷前位锟斤拷 锟斤拷 锟斤拷锟斤拷锟秸点」锟斤拷锟斤拷锟?
-		for (int i = 0; i < unvisited_orders.size(); i++) {
-			// 锟斤拷锟斤拷锟斤拷锟饺拷锟斤拷锟斤拷拢锟斤拷锟斤拷锟斤拷锟姐到锟斤拷锟侥撅拷锟诫，直锟斤拷锟姐到锟秸碉拷木锟斤拷锟?
-			double dist = GetDistance(current_pos, unvisited_orders[i].end, DistanceVec);
-			if (dist < min_dist) {
-				min_dist = dist;
-				min_index = i;
-			}
-		}
-
-		if (min_index != -1) {
-			orderdata nearest_order = unvisited_orders[min_index];
-			sorted_orders.push_back(nearest_order);
-
-			// 锟缴憋拷锟斤拷锟姐：锟斤拷锟铰★拷锟矫讹拷锟斤拷锟秸点（锟斤拷为锟斤拷锟饺拷锟斤拷锟斤拷拢锟?
-			// 锟斤拷要锟较革拷路锟斤拷锟斤拷锟斤拷前位锟矫★拷锟斤拷锟铰★拷锟斤拷锟斤拷锟秸点，也锟斤拷锟斤拷锟斤拷么锟姐，锟斤拷锟斤拷远锟窖∫?
-			// 锟斤拷锟斤拷A锟斤拷锟斤拷锟斤拷实锟斤拷路锟斤拷锟斤拷锟斤拷前位锟矫★拷锟斤拷锟铰★拷锟斤拷锟斤拷锟秸点）锟斤拷锟狡硷拷
-			double dist_current_to_ningde = GetDistance(current_pos, car_start, DistanceVec);
-			double dist_ningde_to_end = GetDistance(car_start, nearest_order.end, DistanceVec);
-			double single_cost = (dist_current_to_ningde + dist_ningde_to_end) * unit_cost;
-
-			// 锟斤拷锟斤拷B锟斤拷锟津化ｏ拷锟斤拷前位锟矫★拷锟斤拷锟斤拷锟秸点，锟绞猴拷直锟斤不锟桔凤拷锟斤拷
-			// double single_cost = min_dist * unit_cost;
-
-			new_total_cost += single_cost;
-			//cout << "选锟今订碉拷锟斤拷" << nearest_order.ordernum
-				//<< "锟斤拷锟斤拷前位锟矫★拷锟斤拷锟斤拷锟秸碉拷锟斤拷耄? << min_dist
-				//<< "锟斤拷锟斤拷锟斤拷锟斤拷锟缴憋拷锟斤拷" << single_cost << endl;
-
-			// 锟斤拷锟铰碉拷前位锟斤拷为锟矫讹拷锟斤拷锟秸点（锟斤拷锟侥ｏ拷
-			current_pos = nearest_order.end;
-			//cout << "锟斤拷锟铰碉拷前位锟斤拷为锟斤拷锟斤拷锟秸点：" << current_pos << endl;
-
-			unvisited_orders.erase(unvisited_orders.begin() + min_index);
-		}
-		else {
-			break;
-		}
-	}
-
-	return { sorted_orders, new_total_cost };
-}
-
-double CalcOriginOrderCost(
-	const string& car_start, // 锟教讹拷锟斤拷锟斤拷
-	const vector<orderdata>& origin_orders,
-	const vector<distancedata>& DistanceVec,
-	double unit_cost) {
-	double origin_total_cost = 0.0;
-	string current_pos = car_start;
-
-	for (const auto& order : origin_orders) {
-		// 锟斤拷锟铰成憋拷锟斤拷锟斤拷锟竭硷拷一锟铰ｏ拷锟斤拷前位锟矫★拷锟斤拷锟铰★拷锟斤拷锟斤拷锟秸碉拷
-		double dist_current_to_ningde = GetDistance(current_pos, car_start, DistanceVec);
-		double dist_ningde_to_end = GetDistance(car_start, order.end, DistanceVec);
-		origin_total_cost += (dist_current_to_ningde + dist_ningde_to_end) * unit_cost;
-
-		current_pos = order.end; // 同锟斤拷锟斤拷锟铰碉拷前位锟矫ｏ拷锟斤拷锟铰成憋拷锟竭硷拷一锟斤拷
-	}
-
-	return origin_total_cost;
-}
 
 //// ===================== 锟斤拷锟斤拷锟斤拷锟斤拷 =====================
 #ifdef FINAL_SKYLINE_DOWNSIZE
@@ -3028,7 +2741,8 @@ static int RepairMissingOrderCoverage(
             fragment.tuoleft = 0;
             fragment.weightleft = 0;
             replacement.UpdateCapacity(fragment, false);
-            const double direct_distance = GetDistance(distances, fragment.start, fragment.end);
+            const int city = fdpr_paths::active().city(fragment.end);
+            const double direct_distance = fdpr_paths::active().distance(&city, 1);
             replacement.order_cost.push_back(direct_distance * type_iter->cost);
             routes.push_back(replacement);
             repaired = true;
@@ -3279,73 +2993,8 @@ double PocEvalFastInput(int* var, int nn, vector<car>& CarSequence, vector<dista
 	RepairMissingOrderCoverage(CarSequence, original_share_orders, CarTypeVec, DistanceVec);
 #endif
 
-	double total_cost_saved = 0.0; // 锟斤拷锟脚猴拷锟绞★拷锟斤拷艹杀锟?
-	if (Gen_now >= 10000) {
-		for (auto& car : CarSequence) { // 锟斤拷锟斤拷锟斤拷锟叫筹拷锟斤拷
-			if (car.orderseq.empty()) continue; // 锟睫讹拷锟斤拷锟侥筹拷锟斤拷锟斤拷
-
-			// 1. 锟斤拷锟藉车锟斤拷锟斤拷悖拷丶锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷业锟斤拷一锟铰ｏ拷锟斤拷锟斤拷锟斤拷锟轿拷锟揭伙拷锟斤拷锟斤拷锟斤拷锟斤拷锟姐）
-			string car_start = car.orderseq[0].start;
-			// 锟斤拷锟斤拷锟斤拷锟叫固讹拷锟斤拷悖拷锟街库）锟斤拷锟芥换为锟斤拷string car_start = "锟斤拷锟斤拷"; // 锟斤拷墓潭锟斤拷锟斤拷
-
-			// 2. 锟斤拷取锟斤拷锟斤拷锟斤拷位锟斤拷锟斤拷杀锟?
-			double unit_cost = car.thiscartype.cost;
-
-			// 3. 锟斤拷锟斤拷原锟斤拷锟斤拷锟斤拷锟叫碉拷锟杰成憋拷锟斤拷锟斤拷原orderseq顺锟斤拷
-			double origin_cost = CalcOriginOrderCost(car_start, car.orderseq, DistanceVec, unit_cost);
-
-			// 4. 锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷颍玫锟斤拷露锟斤拷锟斤拷锟斤拷泻锟斤拷鲁杀锟?
-	// 锟斤拷一锟斤拷锟斤拷锟斤拷锟斤拷pair锟斤拷锟斤拷值
-			pair<vector<orderdata>, double> sort_result = DynamicNearestNeighborSort_Ningde(
-				car_start, car.orderseq, DistanceVec, unit_cost);
-
-			// 锟节讹拷锟斤拷锟斤拷通锟斤拷first/second锟斤拷取锟斤拷锟斤拷锟侥讹拷锟斤拷锟斤拷锟铰成憋拷
-			vector<orderdata> sorted_orders = sort_result.first;  // 锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷亩锟斤拷锟斤拷锟斤拷锟?
-			double new_cost = sort_result.second;                 // 锟斤拷路锟斤拷锟斤拷锟杰成憋拷
-
-			// 5. 锟缴憋拷锟皆比ｏ拷锟斤拷锟斤拷锟铰成憋拷 < 原锟缴憋拷时锟斤拷锟脚革拷锟铰讹拷锟斤拷锟斤拷锟叫和成憋拷
-			if (new_cost < origin_cost && !sorted_orders.empty()) {
-				// 锟斤拷锟斤拷锟绞★拷某杀锟?
-				double cost_saved = origin_cost - new_cost;
-				total_cost_saved += cost_saved;
-
-				// ========== 锟斤拷锟铰筹拷锟斤拷锟侥讹拷锟斤拷锟斤拷锟叫和成憋拷 ==========
-				// 锟芥换原锟斤拷锟斤拷锟斤拷锟斤拷为锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟?
-				// fix: enforce max 4 orders per vehicle after re-sort
-				if (OrderCapExceeded(sorted_orders.size())) {
-					sorted_orders.resize(g_max_orders_per_vehicle);
-					car.FullFlag = 1;
-				}
-				car.orderseq = sorted_orders;
-				if (OrderCapReached(car.orderseq.size())) car.FullFlag = 1;
-
-				// 锟斤拷锟皆璷rder_cost锟斤拷锟斤拷锟铰硷拷锟斤拷每锟斤拷锟斤拷锟斤拷锟侥成憋拷锟斤拷锟斤拷锟斤拷顺锟斤拷
-				car.order_cost.clear();
-				string current_pos = car_start;
-				for (const auto& order : car.orderseq) {
-					// ======= 锟斤拷锟斤拷锟睫改猴拷锟斤拷麓锟斤拷锟斤拷 =======
-					double dist_segment = GetDistance(current_pos, order.end, DistanceVec);
-					double segment_cost = dist_segment * unit_cost;
-					// ========================================
-					car.order_cost.push_back(segment_cost);
-					current_pos = order.end;
-				}
-
-				// 锟斤拷印锟斤拷志锟斤拷锟斤拷选锟斤拷锟斤拷锟节碉拷锟皆ｏ拷
-				//cout << "锟斤拷锟斤拷锟斤拷锟脚成癸拷锟斤拷原锟缴憋拷=" << origin_cost << "锟斤拷锟铰成憋拷=" << new_cost << "锟斤拷锟斤拷省=" << cost_saved << endl;
-			}
-			//cout << "锟斤拷锟斤拷锟斤拷锟斤拷失锟杰ｏ拷原锟缴憋拷=" << origin_cost << "锟斤拷锟铰成憋拷=" << new_cost << endl;
-			// 锟斤拷锟铰成憋拷锟斤拷原锟缴憋拷锟斤拷锟斤拷锟斤拷锟轿猴拷锟睫改ｏ拷锟斤拷锟斤拷原锟斤拷锟斤拷锟斤拷锟斤拷
-		}
-	}
-	// ========== 同锟斤拷锟斤拷锟斤拷全锟斤拷锟杰成憋拷 ==========
-	//total_cost -= total_cost_saved; // 锟杰成憋拷 = 原锟缴憋拷 - 锟斤拷锟脚斤拷省锟侥成憋拷
-	//std::cout << "鏈€浼樿В鍊硷細" << total_cost << std::endl;
-	// ========== 原锟叫的筹拷锟斤拷锟斤拷锟斤拷锟竭硷拷锟斤拷锟斤拷锟斤拷锟斤拷 ==========
 #ifdef FINAL_SKYLINE_DOWNSIZE
-	// Rebuild every final route cost from the final vehicle type and the same
-	// nearest-neighbour visit rule used by FindMinCost. Incremental order_cost
-	// entries can be incomplete for the first fragment of a split order.
+    // Price the final vehicle with the same exact distance as the search.
 	total_cost = FinalizeRoutesAndCalculateCost(
 		CarSequence, CarTypeVec, DistanceVec);
 #else

@@ -268,8 +268,8 @@ def main() -> None:
         "best_solution": str(best_solution),
         "strict_audit": audit,
         "parameters": {
-            "workers_in_shared_first_stage": 16,
-            "active_starts_in_shared_first_stage": 6,
+            "workers_in_shared_first_stage": int(os.environ["FDPR_SEARCH_WORKERS"]),
+            "active_starts_in_shared_first_stage": int(os.environ["FDPR_ACTIVE_STARTS"]),
             "G_max": args.max_groups,
             "K": 2,
             "checkpoint_every": args.checkpoint_every,

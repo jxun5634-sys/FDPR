@@ -9,11 +9,13 @@ import signal
 import subprocess
 import sys
 import time
+from tempfile import TemporaryDirectory
 
 from fdpr.campaign import REPO, ROOT as FDPR, environment, save, setup, sha
 
-METHODS = ("fdpr", "sa", "ms-br", "ama", "hsa", "hybrid-psi", "hgs-bc", "pyvrp", "ils-sp", "vns")
-UNIFIED_METHODS = ("sa", "hsa", "ms-br", "ama")
+METHODS = ("fdpr", "sa", "ms-br", "ama", "ils-br", "hsa", "hybrid-psi", "hgs-bc", "pyvrp", "ils-sp", "vns")
+UNIFIED_METHODS = ("sa", "hsa", "ms-br", "ama", "ils-br")
+MAIN_METHODS = ("fdpr", "ama", "ms-br", "sa", "ils-br")
 BUILD = REPO / "build"
 
 
@@ -47,17 +49,49 @@ def run_fdpr(args, order_count):
     from budget_clock import capture
     from hard_budget_pipeline import audit
 
+    from open_paths import SCHEMA, ENV
+    import ctypes
+    for binary, entry in (("decoder_fast.so", "poc_context_create_exact"),
+                          ("decoder_trace.so", "poc_context_create_exact"),
+                          ("routeeval.so", "route_context_create_exact")):
+        if not hasattr(ctypes.CDLL(str(FDPR / "native/bin" / binary)), entry):
+            raise RuntimeError(f"Stale {binary}. Run python build.py main5")
     env = environment(args.workers)
     job = dict(input_dir=str(args.input), fixed_order_count=order_count, budget=args.seconds,
                seed=args.seed, workers=args.workers, active_starts=min(6, args.workers),
-               arm="A3", peer_selection_policy="random_near2")
+               arm="A3", peer_selection_policy="uniform_two_from_nearest8_no_order_priority_no_receiver_filter",
+               routing=SCHEMA)
     job_path = args.output / "JOB.json"
     save(job_path, job)
     command = [sys.executable, str(FDPR / "pipeline.py"), str(job_path), str(args.output / "work")]
-    record = capture(command, env, args.output, args.seconds)
-    os.environ.update(env)
-    result = audit(record, args.input, args.output, env)
-    result.update(cost_units="CNY", method="fdpr")
+    with TemporaryDirectory(prefix="fdpr-paths-") as tmp:
+        env[ENV] = str(Path(tmp) / "paths.bin")
+        record = capture(command, env, args.output, args.seconds)
+        os.environ.update(env)
+        try:
+            audit_start = time.monotonic()
+            result = audit(record, args.input, args.output, env)
+            if result["status"] == "verified":
+                certificate = json.loads((args.output / "BEST_CERTIFIED.json").read_bytes())
+                result.update(vehicles=len(certificate["event"]["routes"]),
+                              coordinate_replay=True, audit_seconds=time.monotonic() - audit_start,
+                              process_elapsed_seconds=record["wall_elapsed"],
+                              optimization_seconds=record["elapsed"],
+                              excluded_verification_seconds=record["excluded_verification_seconds"],
+                              best_at=result["selected"]["producer_optimization_elapsed"],
+                              binary_sha256=sha(FDPR / "native/bin/decoder_fast.so"))
+        finally:
+            os.environ.pop(ENV, None)
+    terminated_at_limit = record["budget_stop"] and record["returncode"] == -signal.SIGKILL
+    if record["returncode"] and not terminated_at_limit:
+        result.update(status="solver_error")
+        result["rejected"].append("Unexpected exit of the FDPR pipeline. Check console.log")
+    result.update(cost_units="CNY", method="fdpr", routing=SCHEMA,
+                  budget_stop=record["budget_stop"], deadline_cleanup_seconds=record["deadline_cleanup_overrun"],
+                  process_returncode=record["returncode"])
+    receipt = args.output / "work/OPEN_PATH_TABLE.json"
+    if receipt.exists():
+        result["open_paths"] = json.loads(receipt.read_text())
     return result
 
 
@@ -68,6 +102,8 @@ def native_command(args, orders, distances):
     geometry = args.geometry or distances
     if name == "sa":
         return common + [seed, "10000", seconds]
+    if name == "ils-br":
+        return common + [seed]
     if name == "ms-br":
         return common + [seed, "0", str(math.ceil(args.seconds)), "1"]
     if name == "ama":

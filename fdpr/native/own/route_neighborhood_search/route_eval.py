@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from open_paths import NativePaths, get_paths
 from pathlib import Path
 from typing import Iterable
 
@@ -28,7 +29,9 @@ class RouteEvaluator:
             raise RouteEvalError("Distance precision must be float64")
         self._bind()
         error = ctypes.create_string_buffer(1024)
-        self._context = self._dll.route_context_create(
+        self._paths = get_paths(order_csv, distance_csv)
+        self._context = self._dll.route_context_create_exact(
+            ctypes.byref(self._paths.view),
             str(distance_csv).encode(),
             str(order_csv).encode(),
             error,
@@ -56,13 +59,14 @@ class RouteEvaluator:
 
     def _bind(self) -> None:
         dll = self._dll
-        dll.route_context_create.argtypes = [
+        dll.route_context_create_exact.argtypes = [
+            ctypes.POINTER(NativePaths),
             ctypes.c_char_p,
             ctypes.c_char_p,
             ctypes.c_char_p,
             ctypes.c_int,
         ]
-        dll.route_context_create.restype = ctypes.c_void_p
+        dll.route_context_create_exact.restype = ctypes.c_void_p
         dll.route_context_order_count.argtypes = [ctypes.c_void_p]
         dll.route_context_order_count.restype = ctypes.c_int
         dll.route_context_order_id.argtypes = [ctypes.c_void_p, ctypes.c_int]

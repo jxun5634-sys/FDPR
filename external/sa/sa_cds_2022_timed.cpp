@@ -77,7 +77,8 @@ template<class S, class Q> void observe(S& solver, const Q& solution) {
     if (!first) out << ',';
     first = false;
     out << "{\"vehicle_index\":" << r.v << ",\"customers\":[";
-    for (size_t i = 0; i < r.c.size(); ++i) { if (i) out << ','; out << r.c[i]; }
+    const auto visits = industrial_paths::paths.visits(r.c);
+    for (size_t i = 0; i < visits.size(); ++i) { if (i) out << ','; out << visits[i]; }
     out << "],\"rectangles\":[";
     const auto& rects = layouts.at(solver.key(r.c, r.v));
     for (size_t i = 0; i < rects.size(); ++i) {
@@ -110,6 +111,7 @@ int main(int argc, char** argv) {
     Data d;
     if (!load(argv[1], argv[2], d)) throw std::runtime_error("input load failed");
     checkpoint();
+    industrial_paths::paths.load(d.c.size());
     Solver solver(d, seed);
     auto result = solver.run(len);
     observe(solver, result.first);

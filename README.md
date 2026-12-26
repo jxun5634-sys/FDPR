@@ -1,6 +1,6 @@
 # FDPR
 
-FDPR solves the industrial open vehicle routing problem with two-dimensional loading constraints. This repository contains the industrial implementation of FDPR and the nine methods adapted for the paper's industrial comparison.
+FDPR solves the industrial open vehicle routing problem with two-dimensional loading constraints. This repository contains the industrial implementation of FDPR and the industrial comparison methods.
 
 Each method receives the same preprocessed fixed orders. Routes start at one depot and end at the last delivery. Each vehicle can carry up to four orders. The consolidation charge is CNY 500 for each order beyond the first on a route.
 
@@ -36,40 +36,40 @@ The 48 cases in Section 5.2 and Table S3 are in [`data/industrial/`](data/indust
 python run.py fdpr --input data/industrial/G01-class01 --seconds 30 --output runs/fdpr-g01-class01
 ```
 
-## Shared packing for SA, HSA, MS-BR and AMA
+## Five-method industrial experiment
 
-These four methods now call the FDPR loading routine during route search. Each input row is one fixed order after preprocessing. The solvers preserve its quantity and weight throughout the search. The common routine allows 90-degree rotation and checks the placement in integer centimeters. A failed heuristic leaves the loading question unresolved.
+FDPR, AMA, MS-BR, SA and ILS-BR now construct the same exact open-path table independently at the start of each trial. Construction counts toward the time limit. For every set of one to four distinct destinations, the builder enumerates all visit permutations from the depot without a return leg. It stores the shortest FP64 distance and first minimizing sequence in lexicographic city order. At a shared destination, orders are delivered in input-row order. Each fixed order still counts separately toward the four-order limit and consolidation charge.
 
-To use the original method-specific loading procedures for the paper's comparison, check out [the earlier revision](https://github.com/jxun5634-sys/FDPR/tree/c954bff6ab35dedfc3e51bfeda3f26db5be90594) and rebuild. The shared-packing experiments use a different protocol. HSA can keep an uncertified load for penalized exploration only. Its area penalty uses the larger of the excess item area and the area of a one-centimeter strip across the truck width. Only certified loads can enter a feasible incumbent.
+The FDPR workers, trace decoder, route-pool solver and recourse evaluator use the same read-only table. Both FDPR and the four comparison solvers check the selected routes by independent enumeration. A missing or mismatched table stops the run. The algorithms keep their own grouping and vehicle decisions. The common loading routine allows quarter turns and verifies placements in integer centimeters. Loading is independent of visit order. Each input row is indivisible. A failed packing heuristic leaves feasibility unresolved.
 
-On Linux, the following commands build just these four methods and their verifier, check the release inputs, and run one case.
+These are industrial adaptations. The earlier FDPR implementation used nearest-neighbor travel costs. Results produced with it belong to a separate protocol. See [the preceding release](https://github.com/jxun5634-sys/FDPR/tree/0e4e3d37572865bd45175f801e8cd86fd832cd34) for that code or [the historical comparison code](https://github.com/jxun5634-sys/FDPR/tree/c954bff6ab35dedfc3e51bfeda3f26db5be90594) for the older method-specific packing routines.
 
-```bash
-python build.py four
-python run_industrial.py --check --output runs/packing-check
-python run.py sa --input data/industrial/G01-class01 --seed 2026092101 --seconds 30 --output runs/sa-example
-```
+For a five-method build, input validation, independent distance checks and a full run on up to 16 physical cores, use fresh output directories.
 
-The check verifies all 96 input hashes, the fixed order counts, the distance matrices and single-order loading on the largest vehicle. It also runs each method for three seconds on G01-class01 with seed 314159. The check records go in a separate directory and do not count towards the experiment.
+~~~bash
+python build.py main5
+python verify_open_paths.py > open_paths.jsonl
+python run_industrial.py --check --output runs/acceptance
+python run_industrial.py --jobs 16 --output runs/main5
+~~~
 
-To run the full comparison on a machine with up to 16 available physical cores, use a fresh output directory.
+The batch verifies the 96 CSV checksums, capacities, distances and individual loads. Each solver first runs a separate check on G01-class01 with seed 314159. Formal runs use seeds 2026092101 through 2026092110 for every method and case, giving 2,400 trials. Each trial uses one physical core and the case time limit in data/industrial/cases.csv. FDPR's clock excludes explicit verification intervals. Final geometry and cost checks run outside search time for every method. The per-run record contains the table hash and build time. Summary statistics require ten verified seeds.
 
-```bash
-python run_industrial.py --jobs 16 --output runs/industrial-four
-```
+### ILS-BR
 
-The batch repeats the checks before scheduling 1,920 independent trials. Each method runs the 48 cases with seeds 2026092101 through 2026092110. The time limit comes from `data/industrial/cases.csv`. It includes process startup and initialization. A method may stop earlier under its own stopping rule. Each process uses one core. Limit the parent process's CPU affinity to the cores allocated to the batch.
+The [ILS-BR implementation](external/ils-br/ils_br.cpp) follows Figures 3 and 4 of [Dominguez et al. (2016)](https://doi.org/10.1057/jors.2015.48). A savings construction starts from the smallest feasible singleton vehicles. A geometric rank with probability 0.30 selects edges without replacement, redrawing ranks beyond the remaining list. An endpoint merge must reduce the complete cost and pass packing. An improving reconstruction replaces the base and sets credit to its gain. A smaller strict deterioration can spend that credit once. The best feasible solution is retained independently.
 
-For every trial, the verifier checks fixed-order coverage, vehicle capacity, route cost, dimensions, boundaries and overlap. It then replays the same vehicle assignments through FDPR and compares the coordinates. This audit runs outside the solver budget. `HISTORY.json` contains the sequence of in-budget improvements. `runs.csv` records verified trials, and `summary.csv` reports the minimum, mean and sample standard deviation of cost once all ten seeds for a case and method pass verification.
+The paper calls for randomly selected adjacent routes. This implementation orders route centroids by angle around the customer centroid on the same metric MDS map as MS-BR. It samples a uniform start and a uniform block size from two through the route count minus one. Two routes are extracted together when only two remain. MDS only defines adjacency. Road distances determine costs. The exact table supplies the visit-order cache. The common non-sequential FDPR loading rule replaces Figure 5's sequential packing heuristics and their packing-specific parameters. Positive layouts are cached by vehicle and membership. The original problem's sequential loading constraint is outside this industrial protocol.
 
 ## Comparison methods
 
-Pass the corresponding command name as the first argument to `run.py`. The supplement documents the original industrial adaptations and parameter settings. The shared-packing changes are described above.
+Pass the corresponding command name as the first argument to `run.py`. The five-method batch excludes HSA and PyVRP. Other methods remain available as individual commands.
 
 | Method | Command | Source directory |
 | --- | --- | --- |
 | SA | `sa` | [`external/sa/`](external/sa/) |
 | MS-BR | `ms-br` | [`external/ms-br/`](external/ms-br/) |
+| ILS-BR | `ils-br` | [`external/ils-br/`](external/ils-br/) |
 | AMA | `ama` | [`external/ama/`](external/ama/) |
 | HSA | `hsa` | [`external/hsa/`](external/hsa/) |
 | Hybrid PSI | `hybrid-psi` | [`external/hybrid-psi/`](external/hybrid-psi/) |
@@ -82,7 +82,7 @@ Pass the corresponding command name as the first argument to `run.py`. The suppl
 
 | File | Format |
 | --- | --- |
-| `OrderData_need_3.csv` | CSV with a header and one row per fixed order. Use the column order in the example, unique order IDs, and a common origin. Enter item counts as integers, weights in kilograms, and loading dimensions in meters at whole-centimeter precision. For FDPR, SA, HSA, MS-BR and AMA, use order IDs such as `E000001`, set the last field `shareable` to `1`, and use LF line endings. |
+| `OrderData_need_3.csv` | CSV with a header and one row per fixed order. Use the column order in the example, unique order IDs, and a common origin. Enter item counts as integers, weights in kilograms, and loading dimensions in meters at whole-centimeter precision. For FDPR, SA, HSA, MS-BR, ILS-BR and AMA, use order IDs such as `E000001`, set the last field `shareable` to `1`, and use LF line endings. |
 | `distance_need_1.csv` | CSV with a header and columns for origin, destination, and road distance in kilometers. Supply positive symmetric distances from the depot to each destination and between every pair of distinct destinations. |
 | Optional MDS distance matrix | Pass a complete road-distance table via `--geometry` as the input to multidimensional scaling in MS-BR, HGS-BC, and PyVRP. Route costs use the case distance table. |
 
@@ -98,7 +98,7 @@ Prepare the fixed orders before running a solver. The example is for building an
 | [`data/industrial/`](data/industrial/) | The 48 industrial cases used in the paper |
 | [`examples/toy/`](examples/toy/) | Synthetic fixed orders and road distances |
 | [`build.py`](build.py), [`run.py`](run.py) | Linux build and single-case run entry points |
-| [`run_industrial.py`](run_industrial.py) | Fixed-order checks and four-method batch runner |
+| [`run_industrial.py`](run_industrial.py) | Fixed-order checks and five-method batch runner |
 
 The classical benchmark experiments use a separate entry point. Build artifacts and run outputs are generated locally, and solver dependencies are installed through system packages and the Python environment.
 

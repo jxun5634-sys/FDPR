@@ -1,3 +1,4 @@
+#include "open_paths.hpp"
 #include "combo_car.h"
 #include <fstream>
 #include <cstdlib>
@@ -211,43 +212,10 @@ car MakeCostOnlyRoute(
 	return result;
 }
 
-double DynamicRouteCost(
-	const car& route,
-	const vector<distancedata>& DistanceVec)
-{
-	if (route.orderseq.empty()) return 0.0;
-
-	string current = route.orderseq.front().start;
-	vector<bool> visited(route.orderseq.size(), false);
-	set<string> distinct_orders;
-	double distance = 0.0;
-
-	for (size_t step = 0; step < route.orderseq.size(); ++step) {
-		size_t best_index = route.orderseq.size();
-		double best_distance = std::numeric_limits<double>::infinity();
-		for (size_t index = 0; index < route.orderseq.size(); ++index) {
-			if (visited[index]) continue;
-			const double candidate =
-				GetDistance(DistanceVec, current, route.orderseq[index].end);
-			if (candidate < best_distance) {
-				best_distance = candidate;
-				best_index = index;
-			}
-		}
-		if (best_index == route.orderseq.size() ||
-			!std::isfinite(best_distance)) {
-			return std::numeric_limits<double>::infinity();
-		}
-		visited[best_index] = true;
-		distance += best_distance;
-		current = route.orderseq[best_index].end;
-		distinct_orders.insert(route.orderseq[best_index].ordernum);
-	}
-
-	const double merge_fee = distinct_orders.empty()
-		? 0.0
-		: 500.0 * static_cast<double>(distinct_orders.size() - 1);
-	return distance * route.thiscartype.cost + merge_fee;
+double DynamicRouteCost(const car& route, const vector<distancedata>&) {
+    if (route.orderseq.empty()) return 0.0;
+    return fdpr_paths::active().distance_for(route.orderseq) * route.thiscartype.cost
+         + 500.0 * (route.orderseq.size() - 1);
 }
 
 // A pallet reference is deliberately independent of the order-block state in
@@ -589,7 +557,7 @@ bool TryFrozenBlockRepack(
 		}
 		if (feasible) {
 			// Packing order and visiting order are separate decisions.  Preserve
-			// the decoder's manifest; DynamicRouteCost performs its own NN tour.
+			// the decoder's manifest; travel is priced by destination set.
 			trial.orderseq = manifest;
 			repacked = std::move(trial);
 			return true;
@@ -1254,42 +1222,9 @@ double FinalizeRoutesAndCalculateCost(
 	const vector<cartype>& vehicle_types,
 	const vector<distancedata>& distances)
 {
-	AdjustRoutesWithGlobalPalletSkyline(routes, vehicle_types);
-	double total_cost = 0.0;
-	for (auto& route : routes) {
-		vector<orderdata> unvisited = route.orderseq;
-		string current_position =
-			unvisited.empty() ? string() : unvisited.front().start;
-		unordered_set<string> charged_orders;
-		route.order_cost.clear();
-		while (!unvisited.empty()) {
-			double best_distance = 1e9;
-			size_t best_index = unvisited.size();
-			for (size_t i = 0; i < unvisited.size(); ++i) {
-				const double distance =
-					GetDistance(current_position, unvisited[i].end, distances);
-				if (distance < best_distance) {
-					best_distance = distance;
-					best_index = i;
-				}
-			}
-			if (best_index == unvisited.size()) {
-				throw std::runtime_error(
-					"missing distance while rebuilding final route cost: " +
-					current_position + " -> " + unvisited.front().end);
-			}
-			const bool new_original_order =
-				charged_orders.insert(unvisited[best_index].ordernum).second;
-			const double merge_fee =
-				new_original_order && charged_orders.size() > 1 ? 500.0 : 0.0;
-			route.order_cost.push_back(
-				best_distance * route.thiscartype.cost + merge_fee);
-			current_position = unvisited[best_index].end;
-			unvisited.erase(unvisited.begin() + best_index);
-		}
-		total_cost +=
-			accumulate(route.order_cost.begin(), route.order_cost.end(), 0.0);
-	}
+    AdjustRoutesWithGlobalPalletSkyline(routes, vehicle_types);
+    double total_cost = 0.0;
+    for (auto& route : routes) total_cost += fdpr_paths::active().finalize(route);
 	return total_cost;
 }
 
@@ -1703,85 +1638,6 @@ double CalcCarTotalCost(const car& c) {
 // 锟斤拷锟斤拷锟斤拷锟教拷锟斤拷锟斤拷锟斤拷锟斤拷锟侥讹拷锟斤拷锟斤拷锟斤拷 + 锟斤拷路锟斤拷锟斤拷锟杰成憋拷
 // 锟斤拷锟戒：锟斤拷锟斤拷始锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟饺拷锟斤拷锟斤拷拢锟斤拷亩锟教拷锟斤拷锟斤拷锟斤拷锟斤拷
 // 锟斤拷锟侥ｏ拷锟斤拷锟斤拷锟斤拷前位锟斤拷 锟斤拷 锟斤拷锟斤拷锟秸点」锟侥撅拷锟斤拷选锟斤拷锟斤拷锟斤拷锟斤拷嵌锟斤拷锟斤拷锟斤拷
-pair<vector<orderdata>, double> DynamicNearestNeighborSort_Ningde(
-	const string& car_start, // 锟教讹拷为锟斤拷锟斤拷
-	const vector<orderdata>& origin_orders,
-	const vector<distancedata>& DistanceVec,
-	double unit_cost) {
-
-	vector<orderdata> unvisited_orders = origin_orders;
-	vector<orderdata> sorted_orders;
-	double new_total_cost = 0.0;
-	string current_pos = car_start;
-
-	//cout << "锟斤拷锟斤拷锟斤拷始锟斤拷锟斤拷锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷锟绞硷拷锟斤拷锟绞嘉伙拷茫锟? << current_pos << endl;
-
-	while (!unvisited_orders.empty()) {
-		double min_dist = 1e9;
-		int min_index = -1;
-
-		// 锟斤拷锟斤拷锟睫改ｏ拷锟斤拷锟斤拷未锟斤拷锟绞讹拷锟斤拷锟斤拷选锟斤拷锟斤拷前位锟斤拷 锟斤拷 锟斤拷锟斤拷锟秸点」锟斤拷锟斤拷锟?
-		for (int i = 0; i < unvisited_orders.size(); i++) {
-			// 锟斤拷锟斤拷锟斤拷锟饺拷锟斤拷锟斤拷拢锟斤拷锟斤拷锟斤拷锟姐到锟斤拷锟侥撅拷锟诫，直锟斤拷锟姐到锟秸碉拷木锟斤拷锟?
-			double dist = GetDistance(current_pos, unvisited_orders[i].end, DistanceVec);
-			if (dist < min_dist) {
-				min_dist = dist;
-				min_index = i;
-			}
-		}
-
-		if (min_index != -1) {
-			orderdata nearest_order = unvisited_orders[min_index];
-			sorted_orders.push_back(nearest_order);
-
-			// 锟缴憋拷锟斤拷锟姐：锟斤拷锟铰★拷锟矫讹拷锟斤拷锟秸点（锟斤拷为锟斤拷锟饺拷锟斤拷锟斤拷拢锟?
-			// 锟斤拷要锟较革拷路锟斤拷锟斤拷锟斤拷前位锟矫★拷锟斤拷锟铰★拷锟斤拷锟斤拷锟秸点，也锟斤拷锟斤拷锟斤拷么锟姐，锟斤拷锟斤拷远锟窖∫?
-			// 锟斤拷锟斤拷A锟斤拷锟斤拷锟斤拷实锟斤拷路锟斤拷锟斤拷锟斤拷前位锟矫★拷锟斤拷锟铰★拷锟斤拷锟斤拷锟秸点）锟斤拷锟狡硷拷
-			double dist_current_to_ningde = GetDistance(current_pos, car_start, DistanceVec);
-			double dist_ningde_to_end = GetDistance(car_start, nearest_order.end, DistanceVec);
-			double single_cost = (dist_current_to_ningde + dist_ningde_to_end) * unit_cost;
-
-			// 锟斤拷锟斤拷B锟斤拷锟津化ｏ拷锟斤拷前位锟矫★拷锟斤拷锟斤拷锟秸点，锟绞猴拷直锟斤不锟桔凤拷锟斤拷
-			// double single_cost = min_dist * unit_cost;
-
-			new_total_cost += single_cost;
-			//cout << "选锟今订碉拷锟斤拷" << nearest_order.ordernum
-				//<< "锟斤拷锟斤拷前位锟矫★拷锟斤拷锟斤拷锟秸碉拷锟斤拷耄? << min_dist
-				//<< "锟斤拷锟斤拷锟斤拷锟斤拷锟缴憋拷锟斤拷" << single_cost << endl;
-
-			// 锟斤拷锟铰碉拷前位锟斤拷为锟矫讹拷锟斤拷锟秸点（锟斤拷锟侥ｏ拷
-			current_pos = nearest_order.end;
-			//cout << "锟斤拷锟铰碉拷前位锟斤拷为锟斤拷锟斤拷锟秸点：" << current_pos << endl;
-
-			unvisited_orders.erase(unvisited_orders.begin() + min_index);
-		}
-		else {
-			break;
-		}
-	}
-
-	return { sorted_orders, new_total_cost };
-}
-
-double CalcOriginOrderCost(
-	const string& car_start, // 锟教讹拷锟斤拷锟斤拷
-	const vector<orderdata>& origin_orders,
-	const vector<distancedata>& DistanceVec,
-	double unit_cost) {
-	double origin_total_cost = 0.0;
-	string current_pos = car_start;
-
-	for (const auto& order : origin_orders) {
-		// 锟斤拷锟铰成憋拷锟斤拷锟斤拷锟竭硷拷一锟铰ｏ拷锟斤拷前位锟矫★拷锟斤拷锟铰★拷锟斤拷锟斤拷锟秸碉拷
-		double dist_current_to_ningde = GetDistance(current_pos, car_start, DistanceVec);
-		double dist_ningde_to_end = GetDistance(car_start, order.end, DistanceVec);
-		origin_total_cost += (dist_current_to_ningde + dist_ningde_to_end) * unit_cost;
-
-		current_pos = order.end; // 同锟斤拷锟斤拷锟铰碉拷前位锟矫ｏ拷锟斤拷锟铰成憋拷锟竭硷拷一锟斤拷
-	}
-
-	return origin_total_cost;
-}
 
 //// ===================== 锟斤拷锟斤拷锟斤拷锟斤拷 =====================
 #ifdef FINAL_SKYLINE_DOWNSIZE
@@ -1824,7 +1680,8 @@ static int RepairMissingOrderCoverage(
             fragment.tuoleft = 0;
             fragment.weightleft = 0;
             replacement.UpdateCapacity(fragment, false);
-            const double direct_distance = GetDistance(distances, fragment.start, fragment.end);
+            const int city = fdpr_paths::active().city(fragment.end);
+            const double direct_distance = fdpr_paths::active().distance(&city, 1);
             replacement.order_cost.push_back(direct_distance * type_iter->cost);
             routes.push_back(replacement);
             repaired = true;
@@ -2065,73 +1922,8 @@ double PocEval(int* var, int nn, vector<car>& CarSequence, vector<distancedata>&
 	RepairMissingOrderCoverage(CarSequence, original_share_orders, CarTypeVec, DistanceVec);
 #endif
 
-	double total_cost_saved = 0.0; // 锟斤拷锟脚猴拷锟绞★拷锟斤拷艹杀锟?
-	if (Gen_now >= 10000) {
-		for (auto& car : CarSequence) { // 锟斤拷锟斤拷锟斤拷锟叫筹拷锟斤拷
-			if (car.orderseq.empty()) continue; // 锟睫讹拷锟斤拷锟侥筹拷锟斤拷锟斤拷
-
-			// 1. 锟斤拷锟藉车锟斤拷锟斤拷悖拷丶锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷业锟斤拷一锟铰ｏ拷锟斤拷锟斤拷锟斤拷锟轿拷锟揭伙拷锟斤拷锟斤拷锟斤拷锟斤拷锟姐）
-			string car_start = car.orderseq[0].start;
-			// 锟斤拷锟斤拷锟斤拷锟叫固讹拷锟斤拷悖拷锟街库）锟斤拷锟芥换为锟斤拷string car_start = "锟斤拷锟斤拷"; // 锟斤拷墓潭锟斤拷锟斤拷
-
-			// 2. 锟斤拷取锟斤拷锟斤拷锟斤拷位锟斤拷锟斤拷杀锟?
-			double unit_cost = car.thiscartype.cost;
-
-			// 3. 锟斤拷锟斤拷原锟斤拷锟斤拷锟斤拷锟叫碉拷锟杰成憋拷锟斤拷锟斤拷原orderseq顺锟斤拷
-			double origin_cost = CalcOriginOrderCost(car_start, car.orderseq, DistanceVec, unit_cost);
-
-			// 4. 锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷颍玫锟斤拷露锟斤拷锟斤拷锟斤拷泻锟斤拷鲁杀锟?
-	// 锟斤拷一锟斤拷锟斤拷锟斤拷锟斤拷pair锟斤拷锟斤拷值
-			pair<vector<orderdata>, double> sort_result = DynamicNearestNeighborSort_Ningde(
-				car_start, car.orderseq, DistanceVec, unit_cost);
-
-			// 锟节讹拷锟斤拷锟斤拷通锟斤拷first/second锟斤拷取锟斤拷锟斤拷锟侥讹拷锟斤拷锟斤拷锟铰成憋拷
-			vector<orderdata> sorted_orders = sort_result.first;  // 锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷亩锟斤拷锟斤拷锟斤拷锟?
-			double new_cost = sort_result.second;                 // 锟斤拷路锟斤拷锟斤拷锟杰成憋拷
-
-			// 5. 锟缴憋拷锟皆比ｏ拷锟斤拷锟斤拷锟铰成憋拷 < 原锟缴憋拷时锟斤拷锟脚革拷锟铰讹拷锟斤拷锟斤拷锟叫和成憋拷
-			if (new_cost < origin_cost && !sorted_orders.empty()) {
-				// 锟斤拷锟斤拷锟绞★拷某杀锟?
-				double cost_saved = origin_cost - new_cost;
-				total_cost_saved += cost_saved;
-
-				// ========== 锟斤拷锟铰筹拷锟斤拷锟侥讹拷锟斤拷锟斤拷锟叫和成憋拷 ==========
-				// 锟芥换原锟斤拷锟斤拷锟斤拷锟斤拷为锟斤拷态锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟斤拷锟?
-				// fix: enforce max 4 orders per vehicle after re-sort
-				if (OrderCapExceeded(sorted_orders.size())) {
-					sorted_orders.resize(g_max_orders_per_vehicle);
-					car.FullFlag = 1;
-				}
-				car.orderseq = sorted_orders;
-				if (OrderCapReached(car.orderseq.size())) car.FullFlag = 1;
-
-				// 锟斤拷锟皆璷rder_cost锟斤拷锟斤拷锟铰硷拷锟斤拷每锟斤拷锟斤拷锟斤拷锟侥成憋拷锟斤拷锟斤拷锟斤拷顺锟斤拷
-				car.order_cost.clear();
-				string current_pos = car_start;
-				for (const auto& order : car.orderseq) {
-					// ======= 锟斤拷锟斤拷锟睫改猴拷锟斤拷麓锟斤拷锟斤拷 =======
-					double dist_segment = GetDistance(current_pos, order.end, DistanceVec);
-					double segment_cost = dist_segment * unit_cost;
-					// ========================================
-					car.order_cost.push_back(segment_cost);
-					current_pos = order.end;
-				}
-
-				// 锟斤拷印锟斤拷志锟斤拷锟斤拷选锟斤拷锟斤拷锟节碉拷锟皆ｏ拷
-				//cout << "锟斤拷锟斤拷锟斤拷锟脚成癸拷锟斤拷原锟缴憋拷=" << origin_cost << "锟斤拷锟铰成憋拷=" << new_cost << "锟斤拷锟斤拷省=" << cost_saved << endl;
-			}
-			//cout << "锟斤拷锟斤拷锟斤拷锟斤拷失锟杰ｏ拷原锟缴憋拷=" << origin_cost << "锟斤拷锟铰成憋拷=" << new_cost << endl;
-			// 锟斤拷锟铰成憋拷锟斤拷原锟缴憋拷锟斤拷锟斤拷锟斤拷锟轿猴拷锟睫改ｏ拷锟斤拷锟斤拷原锟斤拷锟斤拷锟斤拷锟斤拷
-		}
-	}
-	// ========== 同锟斤拷锟斤拷锟斤拷全锟斤拷锟杰成憋拷 ==========
-	//total_cost -= total_cost_saved; // 锟杰成憋拷 = 原锟缴憋拷 - 锟斤拷锟脚斤拷省锟侥成憋拷
-	//std::cout << "鏈€浼樿В鍊硷細" << total_cost << std::endl;
-	// ========== 原锟叫的筹拷锟斤拷锟斤拷锟斤拷锟竭硷拷锟斤拷锟斤拷锟斤拷锟斤拷 ==========
 #ifdef FINAL_SKYLINE_DOWNSIZE
-	// Rebuild every final route cost from the final vehicle type and the same
-	// nearest-neighbour visit rule used by FindMinCost. Incremental order_cost
-	// entries can be incomplete for the first fragment of a split order.
+    // Price the final vehicle with the same exact distance as the search.
 	total_cost = FinalizeRoutesAndCalculateCost(
 		CarSequence, CarTypeVec, DistanceVec);
 #else

@@ -10,6 +10,7 @@ import eq_events
 import argparse
 import atexit
 import ctypes
+from open_paths import NativePaths, get_paths
 import array
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -29,9 +30,10 @@ class PocContext:
     def __init__(self, dll_path: str | Path, distance_csv: str | Path, order_csv: str | Path,
                  max_orders_per_vehicle: int = 4):
         self._dll = ctypes.CDLL(str(dll_path))
-        self._dll.poc_context_create.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
-                                                 ctypes.c_char_p, ctypes.c_int]
-        self._dll.poc_context_create.restype = ctypes.c_void_p
+        self._dll.poc_context_create_exact.argtypes = [
+            ctypes.POINTER(NativePaths), ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int
+        ]
+        self._dll.poc_context_create_exact.restype = ctypes.c_void_p
         self._dll.poc_context_share_order_count.argtypes = [ctypes.c_void_p]
         self._dll.poc_context_share_order_count.restype = ctypes.c_int
         self._dll.poc_context_evaluate.argtypes = [ctypes.c_void_p,
@@ -91,8 +93,10 @@ class PocContext:
             self._route_detail.argtypes = [ctypes.c_void_p]
             self._route_detail.restype = ctypes.c_char_p
         error = ctypes.create_string_buffer(2048)
-        self._handle = self._dll.poc_context_create(str(distance_csv).encode(),
-                                                    str(order_csv).encode(), error, len(error))
+        self._paths = get_paths(order_csv, distance_csv)
+        self._handle = self._dll.poc_context_create_exact(
+            ctypes.byref(self._paths.view), str(distance_csv).encode(), str(order_csv).encode(), error, len(error)
+        )
         if not self._handle:
             raise PocEvalError(error.value.decode(errors="replace"))
         self.order_count = self._dll.poc_context_share_order_count(self._handle)

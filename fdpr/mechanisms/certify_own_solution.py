@@ -1,12 +1,6 @@
-"""Construct a packing witness and independently check fixed route memberships.
-
-Own pool files omit visit sequence. Enumerate <=4! orders to recover an open
-visit sequence with the submitted distance, with legacy input tolerance; all new distance/cost calculations use float64.
-No membership, quantity, or vehicle may change. Cost deltas are reported.
-"""
+"""Verify exact travel, fixed assignments and independent packing geometry."""
 import argparse
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -16,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 R10 = ROOT.parent.parent / 'external/common'
 sys.path.insert(0, str(R10))
+sys.path.insert(0, str(ROOT.parent))
 import verify_run as witness_verifier
 from verify_run import Packing, certify
 from verify_timed import load_contract, rows, VEHICLES
@@ -36,7 +31,9 @@ def main():
     orders = args.input_dir/'OrderData_need_3.csv'
     distance = args.input_dir/'distance_need_1.csv'
     contract = load_contract(orders, distance)
-    fixed, ds = contract
+    from open_paths import get_paths
+    paths = get_paths(orders, distance)
+    fixed, _ = contract
     input_rows = [r for r in rows(orders) if len(r) >= 11 and
                   min(int(r[5]), float(r[6]), float(r[8]), float(r[9])) > 0]
     ids = [r[0] for r in input_rows]
@@ -55,29 +52,20 @@ def main():
             raise ValueError('Changed fixed-order quantity')
         v = next(i for i, label in enumerate((7.6, 9.6, 12.5, 16.5))
                  if abs(float(route['vehicle'])-label) < 1e-4)
-        def open_distance(perm):
-            previous = fixed[perm[0]]['start']
-            value = 0.0
-            for i in perm:
-                dest = fixed[i]['end']
-                if previous != dest:
-                    value += ds[previous, dest]
-                previous = dest
-            return value
-        # Recover a witness for the submitted distance, not a newly optimized route.
-        visits = min(itertools.permutations(customers),
-                     key=lambda p: abs(open_distance(p)-float(route['route_distance'])))
-        d = open_distance(visits)
-        if abs(d-float(route['route_distance'])) > max(.002, abs(d)*2e-7):
-            raise ValueError('Cannot reconstruct submitted route distance')
+        d, ordered = paths.lookup(route["items"], verify=True)
+        visits = [index[key] for key in ordered]
+        if not math.isclose(d, float(route["route_distance"]), rel_tol=0, abs_tol=1e-8):
+            raise ValueError("Submitted route does not have the shortest open distance")
         cost = VEHICLES[v][1]*d+500*(len(visits)-1)
         delta = cost-float(route['route_cost'])
-        if abs(delta) > max(.02, abs(cost)*2e-7):
+        if not math.isfinite(delta) or abs(delta) > 1e-7:
             raise ValueError('Submitted route cost inconsistent with witness')
         deltas.append(delta)
         event['routes'].append(dict(customers=list(visits), vehicle_index=v))
         route_costs.append(cost)
     event['cost'] = math.fsum(route_costs)
+    if not math.isclose(event['cost'], float(solution['selected_cost']), rel_tol=0, abs_tol=1e-5):
+        raise ValueError('Incorrect total for the submitted route pool')
     certified, audit = certify(event, contract, Packing())
     report = dict(status='passed', audit=audit, event=certified,
                   submitted_cost=sum(float(r['route_cost']) for r in solution['selected_routes']),

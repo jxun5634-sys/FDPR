@@ -42,7 +42,7 @@ def capture(command,env,output,budget):
     events=output/'events';events.mkdir();path=output/'OPTIMIZATION_CLOCK.json';started=time.monotonic()
     clock=BudgetClock(path);clock.write(dict(started=started,budget=budget,excluded_seconds=0.,paused_at=None,pause_reason=None,history=[]))
     env=dict(env,EQ_EVENTS=str(events),EQ_STARTED=str(started),OPTIMIZATION_CLOCK=str(path))
-    seen=set();received=[]
+    seen=set();received=[];budget_stop=False
     def collect():
         before_count=len(received)
         for p in events.glob('*.json'):
@@ -62,7 +62,9 @@ def capture(command,env,output,budget):
         try:
             while p.poll() is None:
                 collect();d=clock.read()
-                if d['paused_at'] is None and clock.elapsed()>=budget:break
+                if d['paused_at'] is None and clock.elapsed()>=budget:
+                    budget_stop = p.poll() is None
+                    break
                 if time.monotonic()-started>budget+1800:raise RuntimeError('verification/infrastructure watchdog')
                 time.sleep(.01)
         finally:
@@ -74,7 +76,7 @@ def capture(command,env,output,budget):
                 except ProcessLookupError:pass
                 p.wait()
     collect();d=clock.read()
-    record=dict(returncode=p.returncode,budget=budget,elapsed=min(active_at_stop,budget),
+    record=dict(returncode=p.returncode,budget_stop=budget_stop,budget=budget,elapsed=min(active_at_stop,budget),
         observed_optimization_elapsed=active_at_stop,deadline_cleanup_overrun=max(0,active_at_stop-budget),
         wall_elapsed=time.monotonic()-started,excluded_verification_seconds=d['excluded_seconds'],
         started_monotonic=started,received=received,command=command,clock=d)

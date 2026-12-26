@@ -1,0 +1,218 @@
+// Industrial adaptation of Dominguez et al. (JORS 2016, doi:10.1057/jors.2015.48).
+// Figures 3 and 4 define the search. FDPR replaces the sequential loading
+// check in Figure 5 and supplies a complete cache of shortest open visits.
+#include "../common/br_data.hpp"
+
+namespace {
+using Solution = vector<R>;
+using industrial_paths::paths;
+constexpr double alpha = .30;
+
+// Figure 3. Only a strict improvement earns credit. A single smaller
+// deterioration may spend it. A rejected move leaves the base unchanged.
+struct Demon {
+    double credit = 0;
+    bool accept(double delta) {
+        if (delta < -E) {
+            credit = -delta;
+            return true;
+        }
+        if (delta > E && delta < credit - E) {
+            credit = 0;
+            return true;
+        }
+        return false;
+    }
+};
+
+struct Search {
+    D& d;
+    mt19937 rng;
+    const vector<Edge> savings;
+    geometric_distribution<int> rank{alpha};
+    size_t iterations = 0, improvements = 0, downgrades = 0, cache_hits = 0;
+    size_t edges_drawn = 0, merges = 0;
+
+    Search(D& data, unsigned seed) : d(data), rng(seed), savings(savings_list(d)) {}
+
+    double cost(const R& route) const {
+        return d.v.at(route.v).c * paths.distance(route.x) + 500.0 * (route.x.size() - 1);
+    }
+    double cost(const Solution& solution) const {
+        double total = 0;
+        for (const auto& route : solution) total += cost(route);
+        return total;
+    }
+
+    // Smallest weight-capable, cost-improving vehicle with a certified layout.
+    // The cache stores successes alone. A heuristic miss proves no infeasibility.
+    bool assign(R& route, double upper) {
+        double weight = 0;
+        vector<It> items;
+        for (int i : route.x) {
+            weight += d.c[i].z;
+            items.insert(items.end(), d.c[i].x.begin(), d.c[i].x.end());
+        }
+        for (int v = 0; v < int(d.v.size()); ++v) {
+            const auto& vehicle = d.v[v];
+            if (weight > vehicle.q + E) continue;
+            route.v = v;
+            if (cost(route) + E >= upper) break;  // rates are increasing
+            if (eq::layouts.count(eq::key(route.x, v))) {
+                ++cache_hits;
+                return true;
+            }
+            if (pack(items, vehicle, rng)) {
+                eq::remember(route.x, v);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The order used by Clarke-Wright to join endpoints is separate from
+    // the visit order used for road charges and published delivery routes.
+    bool join(const R& a, const R& b, int u, int v, R& out) {
+        if (a.x.size() + b.x.size() > 4) return false;
+        if ((u != a.x.front() && u != a.x.back()) ||
+            (v != b.x.front() && v != b.x.back())) return false;
+        out.x = a.x;
+        if (u == a.x.front()) reverse(out.x.begin(), out.x.end());
+        if (v == b.x.front()) out.x.insert(out.x.end(), b.x.begin(), b.x.end());
+        else out.x.insert(out.x.end(), b.x.rbegin(), b.x.rend());
+        return assign(out, cost(a) + cost(b));
+    }
+
+    // Figure 4. A subset inherits the sorted savings of its own edges.
+    // Draw geometrically biased ranks without replacement, truncating by
+    // resampling when the current list has fewer elements than the draw.
+    Solution pack_and_route(const vector<int>& nodes) {
+        vector<int> owner(d.c.size(), -1);
+        Solution solution;
+        solution.reserve(nodes.size());
+        for (int i : nodes) {
+            if (owner.at(i) != -1) throw logic_error("duplicate fixed order");
+            R route{{i}, -1};
+            if (!assign(route, I)) throw SingletonPackingUnknown(i);
+            owner[i] = int(solution.size());
+            solution.push_back(std::move(route));
+        }
+        deque<pair<int, int>> pending;
+        for (const auto& e : savings)
+            if (owner[e.u] >= 0 && owner[e.v] >= 0) pending.emplace_back(e.u, e.v);
+        while (!pending.empty()) {
+            if ((edges_drawn++ & 511) == 0) eq::checkpoint();
+            int k;
+            do { k = rank(rng); } while (k >= int(pending.size()));
+            auto [u, v] = pending[k];
+            pending.erase(pending.begin() + k);
+            const int a = owner[u], b = owner[v];
+            R merged;
+            if (a == b || !join(solution[a], solution[b], u, v, merged)) continue;
+            for (int i : solution[b].x) owner[i] = a;
+            solution[a] = std::move(merged);
+            solution[b].x.clear();
+            ++merges;
+        }
+        erase_if(solution, [](const R& r) { return r.x.empty(); });
+        // applyCache: the exact cache dominates every earlier visit permutation.
+        for (auto& r : solution) r.x = paths.visits(r.x);
+        return solution;
+    }
+
+    // The paper specifies random adjacent routes, without a size law.
+    // Order centroids around the customer centroid on the MS-BR MDS map;
+    // draw a circular block, keeping at least one route outside if possible.
+    Solution perturb(const Solution& base) {
+        const int n = int(base.size());
+        double x0 = 0, y0 = 0;
+        for (const auto& c : d.c) {
+            auto point = d.xy.at(c.b);
+            x0 += point[0]; y0 += point[1];
+        }
+        x0 /= d.c.size(); y0 /= d.c.size();
+        vector<pair<double, int>> angles;
+        for (int i = 0; i < n; ++i) {
+            double x = 0, y = 0;
+            for (int id : base[i].x) {
+                auto point = d.xy.at(d.c[id].b);
+                x += point[0]; y += point[1];
+            }
+            angles.emplace_back(atan2(y / base[i].x.size() - y0, x / base[i].x.size() - x0), i);
+        }
+        sort(angles.begin(), angles.end());
+        const int start = uniform_int_distribution<int>(0, n-1)(rng);
+        const int count = n <= 2 ? n : uniform_int_distribution<int>(2, n-1)(rng);
+        vector<int> nodes;
+        vector<bool> removed(n);
+        for (int j = 0; j < count; ++j) {
+            const int i = angles[(start+j) % n].second;
+            removed[i] = true;
+            nodes.insert(nodes.end(), base[i].x.begin(), base[i].x.end());
+        }
+        auto next = pack_and_route(nodes);
+        for (int i = 0; i < n; ++i) if (!removed[i]) next.push_back(base[i]);
+        return next;
+    }
+
+    void publish(const Solution& solution, double total) {
+        vector<eq::Route> routes;
+        for (const auto& r : solution) routes.push_back(eq::route(r.x, r.v, true));
+        eq::publish(routes, total, d.c.size());
+    }
+
+    void run() {
+        eq::set_phase("ils_initial");
+        vector<int> all(d.c.size());
+        iota(all.begin(), all.end(), 0);
+        auto base = pack_and_route(all);
+        double base_cost = cost(base), best = base_cost;
+        publish(base, best);
+        Demon demon;
+        eq::set_phase("ils_reconstruction");
+        while (base.size() > 1) {
+            eq::checkpoint();
+            auto candidate = perturb(base);
+            ++iterations;
+            const double value = cost(candidate);
+            const double delta = value - base_cost;
+            if (!demon.accept(delta)) continue;
+            if (delta > 0) ++downgrades;
+            else ++improvements;
+            base = std::move(candidate);
+            base_cost = value;
+            if (value + E < best) {
+                best = value;
+                publish(base, best);
+            }
+        }
+    }
+
+    ~Search() {
+        cerr << "ILS_BR alpha=" << alpha << " iterations=" << iterations
+             << " upgrades=" << improvements << " downgrades=" << downgrades
+             << " edges=" << edges_drawn << " merges=" << merges
+             << " cache_hits=" << cache_hits << '\n';
+    }
+};
+}  // namespace
+
+#ifndef ILS_BR_TEST
+int main(int argc, char** argv) {
+    try {
+        if (argc != 4 || !eq::enabled) throw invalid_argument("use run.py ils-br");
+        D data;
+        if (!load(argv[1], argv[2], data)) throw runtime_error("input load failed");
+        paths.load(data.c.size());
+        init_geometry(data, argv[1]);
+        Search search(data, stoul(argv[3]));
+        search.run();
+    } catch (const eq::Deadline&) {
+        return 0;
+    } catch (const exception& e) {
+        cerr << e.what() << '\n';
+        return 2;
+    }
+    return 0;
+}
+#endif

@@ -43,17 +43,24 @@ def build_packing():
         compile_target(BUILD / "packing" / library, [PACKING / s for s in sources], flags)
 
 
-def build_four():
-    """Build the four industrial solvers that emit FDPR packing witnesses."""
-    for name, source in (
+def build_comparisons(target):
+    """Build the industrial comparisons using the FDPR packing interface."""
+    methods = [
         ("sa", "sa/sa_cds_2022_timed.cpp"),
         ("hsa", "hsa/hsa_zhang_2018.cpp"),
         ("ms-br", "ms-br/ms_br.cpp"),
         ("ama", "ama/ama_budget.cpp"),
-    ):
+    ]
+    if target == "main5":
+        methods = [method for method in methods if method[0] != "hsa"]
+    if target != "four":
+        methods.append(("ils-br", "ils-br/ils_br.cpp"))
+    for name, source in methods:
         flags = ["-std=c++20", "-O3" if name == "ama" else "-O2", "-ffp-contract=off",
                  "-pthread", "-DFDPR_FOUR_METHODS", "-include", str(EXTERNAL / "common/combo_items.hpp")]
-        if name in {"ama", "ms-br"}:
+        if name != "hsa":
+            flags.extend(["-include", str(EXTERNAL / "common/industrial_paths.hpp")])
+        if name in {"ama", "ms-br", "ils-br"}:
             headers = "ama" if name == "ama" else "common"
             flags.extend(["-include", str(EXTERNAL / headers / "eq_runtime.hpp")])
         if name != "ama":
@@ -117,6 +124,8 @@ def build_fdpr(decoder_only=False):
     ):
         source = NATIVE / "own/official" / folder
         sources = [source / n for n in (bridge, problems, "car.cpp", "matrix.cpp", "OrderData.cpp", "PackingStrategy.cpp")]
+        if folder == "build_decoder":
+            sources.append(integration / "build_open_paths.cpp")
         extra = ["-DFINAL_SKYLINE_DOWNSIZE"] if folder == "build_decoder" else []
         compile_target(
             NATIVE / "bin" / binary, [*sources, integration / "probe.cpp"],
@@ -134,11 +143,11 @@ def build_fdpr(decoder_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("all", "fdpr", "external", "four"), nargs="?", default="all")
+    parser.add_argument("target", choices=("all", "fdpr", "external", "four", "main5"), nargs="?", default="all")
     target = parser.parse_args().target
     build_packing()
-    if target in {"all", "external", "four"}:
-        build_four()
+    if target in {"all", "external", "four", "main5"}:
+        build_comparisons(target)
     if target in {"all", "external"}:
         build_external()
     build_fdpr(decoder_only=target in {"external", "four"})

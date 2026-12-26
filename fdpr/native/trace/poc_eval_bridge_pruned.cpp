@@ -1,3 +1,5 @@
+#include "open_paths.hpp"
+#include <memory>
 #include "combo_car.h"
 #include <cstdlib>
 // Process-local C ABI wrapper around LenovoPoc's verified PocEval routine.
@@ -42,6 +44,8 @@ extern int g_dynamic_retype_enabled;
 namespace {
 
 struct PocContext {
+    fdpr_paths::Table paths;
+    explicit PocContext(const fdpr_paths::View& view) : paths(view) {}
     std::vector<distancedata> distances;
     std::vector<orderdata> share_orders;
     std::vector<cartype> vehicle_types;
@@ -92,7 +96,7 @@ struct PocContext {
     std::string last_validation_detail;
     std::string last_route_detail;
     double last_sequence_route_cost = 0.0;
-    double last_nearest_neighbor_cost = 0.0;
+    double last_exact_path_cost = 0.0;
     double last_stored_increment_cost = 0.0;
     std::string last_cost_audit_detail;
 };
@@ -120,34 +124,9 @@ double route_sequence_distance(const PocContext& context, const car& route) {
     return result;
 }
 
-double route_nearest_neighbor_distance(const PocContext& context, const car& route) {
-    if (route.orderseq.empty()) return 0.0;
-    std::string current = route.orderseq.front().start;
-    std::vector<bool> visited(route.orderseq.size(), false);
-    double result = 0.0;
-    for (size_t step = 0; step < route.orderseq.size(); ++step) {
-        size_t best_index = route.orderseq.size();
-        double best_distance = std::numeric_limits<double>::infinity();
-        for (size_t i = 0; i < route.orderseq.size(); ++i) {
-            if (visited[i]) continue;
-            const double candidate =
-                lookup_distance(context, current, route.orderseq[i].end);
-            if (candidate < best_distance) {
-                best_distance = candidate;
-                best_index = i;
-            }
-        }
-        if (best_index == route.orderseq.size()) return best_distance;
-        visited[best_index] = true;
-        result += best_distance;
-        current = route.orderseq[best_index].end;
-    }
-    return result;
-}
-
 void audit_route_costs(PocContext& context, const std::vector<car>& cars) {
     context.last_sequence_route_cost = 0.0;
-    context.last_nearest_neighbor_cost = 0.0;
+    context.last_exact_path_cost = 0.0;
     context.last_stored_increment_cost = 0.0;
     std::ostringstream detail;
     for (size_t i = 0; i < cars.size(); ++i) {
@@ -158,19 +137,19 @@ void audit_route_costs(PocContext& context, const std::vector<car>& cars) {
             distinct_orders.empty() ? 0.0 : 500.0 * (distinct_orders.size() - 1);
         const double sequence_cost =
             route_sequence_distance(context, route) * route.thiscartype.cost + merge_fee;
-        const double nearest_neighbor_cost =
-            route_nearest_neighbor_distance(context, route) * route.thiscartype.cost + merge_fee;
+        const double exact_path_cost =
+            context.paths.distance_for(route.orderseq) * route.thiscartype.cost + merge_fee;
         const double stored_cost =
             std::accumulate(route.order_cost.begin(), route.order_cost.end(), 0.0);
         context.last_sequence_route_cost += sequence_cost;
-        context.last_nearest_neighbor_cost += nearest_neighbor_cost;
+        context.last_exact_path_cost += exact_path_cost;
         context.last_stored_increment_cost += stored_cost;
         detail << "route=" << i
                << ",stored=" << stored_cost
                << ",sequence=" << sequence_cost
-               << ",nearest_neighbor=" << nearest_neighbor_cost
+               << ",exact_path=" << exact_path_cost
                << ",delta_sequence=" << (stored_cost - sequence_cost)
-               << ",delta_nn=" << (stored_cost - nearest_neighbor_cost);
+               << ",delta_exact=" << (stored_cost - exact_path_cost);
         if (i + 1 < cars.size()) detail << "\n";
     }
     context.last_cost_audit_detail = detail.str();
@@ -338,6 +317,7 @@ bool load_context(PocContext& ctx, const char* distance_path, const char* order_
         error = "the order CSV contains no shareable orders";
         return false;
     }
+    ctx.paths.bind(ctx.share_orders);
     return true;
 }
 
@@ -354,17 +334,17 @@ bool valid_permutation(const int* permutation, int n) {
 
 extern "C" {
 
-POC_EXPORT void* poc_context_create(const char* distance_path, const char* order_path,
+POC_EXPORT void* poc_context_create_exact(const fdpr_paths::View* paths, const char* distance_path, const char* order_path,
                                                 char* error, int error_capacity) {
     try {
-        auto* context = new PocContext();
+        if (!paths) throw std::invalid_argument("missing exact open-path table");
+        auto context = std::make_unique<PocContext>(*paths);
         std::string message;
         if (!load_context(*context, distance_path, order_path, message)) {
-            delete context;
             write_error(error, error_capacity, message);
             return nullptr;
         }
-        return context;
+        return context.release();
     } catch (const std::exception& ex) {
         write_error(error, error_capacity, ex.what());
         return nullptr;
@@ -449,6 +429,7 @@ POC_EXPORT int poc_context_evaluate(void* raw_context, const int* permutation, i
             context->dynamic_beam_actions_per_state;
         g_joint_pack_mode = context->joint_pack_mode;
         g_joint_skyline_optimization = context->joint_skyline_optimization;
+        fdpr_paths::Scope use_table(context->paths);
         std::vector<int> copy(permutation, permutation + n);
         std::vector<car> cars;
         std::map<std::string, car> order_to_car;
@@ -501,7 +482,7 @@ POC_EXPORT int poc_context_evaluate(void* raw_context, const int* permutation, i
             context->last_packing_errors = -1;
             context->last_order_limit_errors = -1;
             context->last_sequence_route_cost = 0.0;
-            context->last_nearest_neighbor_cost = 0.0;
+            context->last_exact_path_cost = 0.0;
             context->last_stored_increment_cost = 0.0;
         }
         context->last_dynamic_reuse_actions = g_dynamic_reuse_actions;
@@ -714,9 +695,9 @@ POC_EXPORT double poc_context_last_sequence_route_cost(const void* raw_context) 
     return context == nullptr ? -1.0 : context->last_sequence_route_cost;
 }
 
-POC_EXPORT double poc_context_last_nearest_neighbor_cost(const void* raw_context) {
+POC_EXPORT double poc_context_last_exact_path_cost(const void* raw_context) {
     const auto* context = static_cast<const PocContext*>(raw_context);
-    return context == nullptr ? -1.0 : context->last_nearest_neighbor_cost;
+    return context == nullptr ? -1.0 : context->last_exact_path_cost;
 }
 
 POC_EXPORT double poc_context_last_stored_increment_cost(const void* raw_context) {

@@ -1,4 +1,4 @@
-"""Check or repeat the four-method industrial comparison on Linux."""
+"""Check or repeat the five-method industrial comparison on Linux."""
 import argparse
 import csv
 import json
@@ -10,7 +10,7 @@ import sys
 import time
 
 from fdpr.campaign import REPO, save, setup, sha
-from run import UNIFIED_METHODS, input_paths
+from run import MAIN_METHODS, input_paths
 
 DATA = REPO / "data/industrial"
 SEEDS = range(2026092101, 2026092111)
@@ -60,7 +60,7 @@ def make_plan(cases):
              distance_sha=case["distances_sha256"])
         for repeat, seed in enumerate(SEEDS, 1)
         for case in cases
-        for method in UNIFIED_METHODS
+        for method in MAIN_METHODS
     ]
 
 
@@ -85,10 +85,28 @@ def collect(process, directory, job):
     result = json.loads((directory / "RESULT.json").read_bytes())
     run = json.loads((directory / "RUN.json").read_bytes())
     if (result["status"] != "verified" or not result["coordinate_replay"]
+            or result.get("routing") != "exact-open-distinct-b4-fp64-v1"
+            or result["open_paths"]["orders_sha256"] != job["orders_sha"]
+            or result["open_paths"]["distances_sha256"] != job["distance_sha"]
+            or result["rejected"] or not 0 <= result["best_at"] <= job["budget"]
+            or (result["process_returncode"] and not (job["method"] == "fdpr"
+                and result["process_returncode"] == -9 and result["budget_stop"]))
             or run["order_sha256"] != job["orders_sha"] or run["distance_sha256"] != job["distance_sha"]
             or run["seed"] != job["seed"] or run["budget"] != job["budget"] or run["method"] != job["method"]):
         raise ValueError(f"Verification or identity mismatch in {directory}")
-    return dict(job, cost=result["cost"], vehicles=result["vehicles"], best_at=result["best_at"],
+    if job["method"] == "fdpr":
+        capture = json.loads((directory / "CAPTURE.json").read_bytes())
+        selected = result["selected"]
+        if (not selected["timely"] or selected["receipt_optimization_elapsed"] > job["budget"]
+                or capture["budget"] != job["budget"]):
+            raise ValueError(f"Out-of-budget FDPR solution in {directory}")
+        if job["repeat"]:
+            phase = json.loads((directory / "work/PHASES.json").read_bytes())
+            source = directory / "work/stage/shared_base_pool.json"
+            if not phase.get("base_pool_completed") or sha(source) != phase["base_pool_sha256"]:
+                raise ValueError(f"FDPR did not enter A3 with the audited pool in {directory}")
+    return dict(job, table_sha256=result["open_paths"]["table_sha256"],
+                build_seconds=result["open_paths"]["build_seconds"], cost=result["cost"], vehicles=result["vehicles"], best_at=result["best_at"],
                 process_seconds=result["process_elapsed_seconds"], audit_seconds=result["audit_seconds"],
                 binary_sha256=result["binary_sha256"], solution_sha256=sha(directory / "BEST_CERTIFIED.json"))
 
@@ -97,7 +115,8 @@ def run_batch(jobs, output, cpus):
     pending = iter(jobs)
     running = {}
     costs = {}
-    fieldnames = [*jobs[0], "cost", "vehicles", "best_at", "process_seconds", "audit_seconds",
+    tables = {}
+    fieldnames = [*jobs[0], "table_sha256", "build_seconds", "cost", "vehicles", "best_at", "process_seconds", "audit_seconds",
                   "binary_sha256", "solution_sha256"]
     with (output / "runs.csv").open("x", newline="") as runs, (output / "summary.csv").open("x", newline="") as summary:
         writer = csv.DictWriter(runs, fieldnames=fieldnames)
@@ -112,6 +131,8 @@ def run_batch(jobs, output, cpus):
                         if process.poll() is None:
                             continue
                         row = collect(process, output / job["id"], job)
+                        if tables.setdefault(job["case"], row["table_sha256"]) != row["table_sha256"]:
+                            raise ValueError(f"Different tables for {job['case']}")
                         writer.writerow(row)
                         runs.flush()
                         values = costs.setdefault((job["case"], job["method"]), {})
@@ -149,11 +170,13 @@ def main():
     jobs = make_plan(cases)
     save(output / "PLAN.json", jobs)
     samples = []
-    for method in UNIFIED_METHODS:
-        job = dict(next(j for j in jobs if j["method"] == method), seed=314159, budget=3, id="check_" + method,
+    for method in MAIN_METHODS:
+        job = dict(next(j for j in jobs if j["method"] == method), seed=314159, budget=30 if method == "fdpr" else 4, id="check_" + method,
                    repeat=0)
         directory = output / "checks" / method
         samples.append(collect(launch(job, directory, cpus[0]), directory, job))
+    if len({s["table_sha256"] for s in samples}) != 1:
+        raise ValueError("The five methods did not build identical open-path tables")
     save(output / "CHECK.json", dict(cases=len(cases), fixed_orders=sum(int(c["fixed_orders"]) for c in cases),
                                     planned=len(jobs), samples=samples))
     print(f"Checked {len(cases)} cases and {len(samples)} solvers. Plan contains {len(jobs)} trials.", flush=True)

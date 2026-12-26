@@ -270,10 +270,7 @@ def main() -> None:
 
     base_module = load_route_pool_module()
     order_ids, orders, depot = base_module.read_orders(args.orders)
-    cities = {depot} | {
-        value["destination"] for value in orders.values()
-    }
-    distances = base_module.read_distances(args.distance, cities)
+    paths = base_module.get_paths(args.orders, args.distance)
     base_payload = json.loads(
         args.base_route_pool.read_text(encoding="utf-8")
     )
@@ -292,7 +289,7 @@ def main() -> None:
     for result_path_text in base_payload["result_files"]:
         result_path = Path(result_path_text)
         routes, _ = base_module.parse_routes(
-            result_path, orders, depot, distances, base_route_count
+            result_path, orders, paths, base_route_count
         )
         base_route_count += len(routes)
         for route in routes:
@@ -342,13 +339,16 @@ def main() -> None:
             except ValueError:
                 rejected_fixed_chunk_candidates += 1
                 continue
+            exact_distance, _ = paths.lookup(items)
+            if float(candidate["distance"]) != exact_distance:
+                raise ValueError(f"stale candidate route distance in {candidate_path}")
             column = RouteColumn(
                 source=candidate_path.stem,
                 source_route=candidate_index,
                 vehicle=f"{float(candidate['vehicle']):g}",
                 items=items,
-                route_distance=float(candidate["distance"]),
-                route_cost=float(candidate["distance"]) * base_module.VEHICLE_RATE[f"{float(candidate['vehicle']):g}"] + 500.0 * (order_count - 1),
+                route_distance=exact_distance,
+                route_cost=exact_distance * base_module.VEHICLE_RATE[f"{float(candidate['vehicle']):g}"] + 500.0 * (order_count - 1),
                 packing_order=[
                     [str(order_id), int(quantity)]
                     for order_id, quantity in candidate["packing_order"]

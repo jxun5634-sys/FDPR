@@ -6,7 +6,7 @@ setup()
 from budget_clock import BudgetClock,instrument_events
 
 def driver_and_dispatch(clock):
-    # The archived algorithms remain byte-identical. Only verification timing is hooked.
+    # Exclude only result verification from the search budget.
     source=(F/'full_primal_driver.py').read_text()
     driver=types.ModuleType('campaign_full_primal_driver');driver.__file__=str(F/'full_primal_driver.py')
     sys.modules[driver.__name__]=driver
@@ -54,6 +54,15 @@ def main():
         cumulative_requested_limit=limit if arm=='A3' else None,final_requested_limit=limit if arm=='A3' else None,
         search_deadline_monotonic=deadline,verification_outside_budget=True)
     save(work/'PHASES.json',phase)
+    from open_paths import prepare, SCHEMA
+    if job["routing"] != SCHEMA:
+        raise ValueError("FDPR requires exact open paths")
+    inp = Path(job["input_dir"])
+    table = prepare(inp / "OrderData_need_3.csv", inp / "distance_need_1.csv")
+    table.update(optimization_elapsed_after_build=clock.elapsed(),
+                 native_sha256={name: sha(MS / "bin" / name)
+                                for name in ("decoder_fast.so", "decoder_trace.so", "routeeval.so")})
+    save(work / "OPEN_PATH_TABLE.json", table)
     driver,dispatch=driver_and_dispatch(clock)
     outputs=run_search(job,work,clock,driver,dispatch,deadline)
     phase.update(search_optimization_elapsed=clock.elapsed(),saved_starts=len(outputs))
@@ -91,7 +100,8 @@ def main():
     phase.update(phase='stage',stage_seconds=seconds);save(work/'PHASES.json',phase)
     if seconds<=.5:return
     from seed_stream import stream_seed
-    env=dict(os.environ,EQ_STARTED=str(time.monotonic()))
+    env=dict(os.environ, EQ_STARTED=str(time.monotonic()),
+             FDPR_SEARCH_WORKERS=str(job['workers']), FDPR_ACTIVE_STARTS=str(job['active_starts']))
     cmd=[sys.executable,str(ROOT/'run_stage.py'),'--neighbor-k','8','--third-policy','near',
          '--base-pool',str(pool),'--input-dir',str(inp),'--output-dir',str(work/'stage'),'--rule','current_anchor',
          '--seconds',str(seconds),'--seed',str(stream_seed(job['seed'],domain=1)),'--max-groups','0',

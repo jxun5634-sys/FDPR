@@ -3,6 +3,7 @@
 // Scenario adapters: open routes, unlimited fleet, rotation, <=4 orders/route,
 // and 500 cost for each additional order.
 #include "../common/combo_items.hpp"
+#include "../common/industrial_paths.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -154,8 +155,7 @@ struct Solver {
   double route_cost(const Route& r) {
     if (r.c.empty()) return 0;
     const auto& v = d.v[r.v];
-    double z = dist(d, d.c[r.c[0]].start, d.c[r.c[0]].end);
-    for (int i = 1; i < (int)r.c.size(); ++i) z += dist(d, d.c[r.c[i - 1]].end, d.c[r.c[i]].end);
+    const double z = industrial_paths::paths.distance(r.c);
     return v.v * z + 500.0 * ((int)r.c.size() - 1);
   }
   double cost(const Solution& s) {
@@ -476,6 +476,7 @@ int main(int argc, char** argv) {
     cerr << "load failed\n";
     return 3;
   }
+  industrial_paths::paths.load(d.c.size());
   Solver s(d, argc > 3 ? atoi(argv[3]) : 42);
   int len = argc > 4 ? atoi(argv[4]) : 10000;
   auto a = s.run(len);

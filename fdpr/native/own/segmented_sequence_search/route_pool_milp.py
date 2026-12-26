@@ -2,6 +2,7 @@
 from __future__ import annotations
 import eq_events
 import fixed_cover
+from open_paths import get_paths, OpenPaths
 
 import argparse
 import csv
@@ -70,39 +71,10 @@ def read_distances(path: Path, cities: set[str]) -> dict[tuple[str, str], float]
     return distances
 
 
-def nearest_neighbor_distance(
-    item_order: list[str],
-    orders: dict[str, dict],
-    depot: str,
-    distances: dict[tuple[str, str], float],
-) -> float:
-    remaining = item_order[:]
-    current = depot
-    total = 0.0
-    while remaining:
-        best_index = -1
-        best_distance = math.inf
-        for index, order_id in enumerate(remaining):
-            destination = orders[order_id]["destination"]
-            distance = distances.get((current, destination), math.inf)
-            if distance < best_distance:
-                best_distance = distance
-                best_index = index
-        if best_index < 0 or math.isinf(best_distance):
-            raise ValueError(
-                f"missing direct distance from {current} to all remaining route destinations"
-            )
-        order_id = remaining.pop(best_index)
-        total += best_distance
-        current = orders[order_id]["destination"]
-    return total
-
-
 def parse_routes(
     result_json: Path,
     orders: dict[str, dict],
-    depot: str,
-    distances: dict[tuple[str, str], float],
+    paths: OpenPaths,
     pool_start: int,
 ) -> tuple[list[PoolRoute], dict]:
     result = json.loads(result_json.read_text(encoding="utf-8"))
@@ -122,9 +94,7 @@ def parse_routes(
             item_quantities[order_id] += int(quantity)
         if len(item_order) != int(match.group(3)):
             raise ValueError(f"order count mismatch in line: {line}")
-        route_distance = nearest_neighbor_distance(
-            item_order, orders, depot, distances
-        )
+        route_distance, _ = paths.lookup(item_order)
         vehicle = match.group(2)
         route_cost = (
             route_distance * VEHICLE_RATE[vehicle]
@@ -165,7 +135,7 @@ def quality_filter(
     for route in routes:
         if max(route.weight_util, route.area_util) < min_max_util:
             continue
-        # Straightness: NN distance / direct depot-to-last-dest distance
+        # Straightness: open path distance / direct depot-to-last-dest distance
         # Limit scales with order count: 1.5 * (N-1), but at least 2.0
         if route.destinations:
             last_dest = sorted(route.destinations, key=lambda d: orders[
@@ -196,6 +166,7 @@ def main() -> None:
     order_ids, orders, depot = read_orders(args.orders)
     cities = {depot} | {value["destination"] for value in orders.values()}
     distances = read_distances(args.distance, cities)
+    paths = get_paths(args.orders, args.distance)
     result_files = sorted(args.results_dir.glob(args.glob))
     if not result_files:
         raise ValueError("no result JSON files matched")
@@ -204,7 +175,7 @@ def main() -> None:
     source_audits = []
     for result_file in result_files:
         source_routes, result = parse_routes(
-            result_file, orders, depot, distances, len(pool)
+            result_file, orders, paths, len(pool)
         )
         source_coverage = defaultdict(int)
         for route in source_routes:
@@ -229,7 +200,7 @@ def main() -> None:
         )
         if coverage_errors:
             raise ValueError(f"source coverage errors in {result_file}: {coverage_errors}")
-        if abs(cost_delta) > 0.1:
+        if not math.isfinite(cost_delta) or abs(cost_delta) > 1e-5:
             raise ValueError(
                 f"source cost audit mismatch in {result_file}: {cost_delta}"
             )
