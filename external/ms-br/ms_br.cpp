@@ -1,3 +1,4 @@
+#include <deque>
 // Dominguez et al. (2016) MS-BR. Project adapters: open routes, unlimited
 // fleet, rotation, at most four orders per route, and 500 consolidation cost.
 #include <algorithm>
@@ -65,13 +66,12 @@ static bool load(const char* o, const char* di, D& d) {
     if (t.size() < 11) continue;
     int n = atoi(t[5].c_str());
     double z = atof(t[6].c_str()), l = atof(t[8].c_str()), w = atof(t[9].c_str());
-    auto& v = d.v[3];
-    int cap = fixed_suborders ? n : min({(int)(v.q / (z / n)), (int)(v.l * v.w / (l * w)),
-                   max((int)(v.l / l) * (int)(v.w / w), (int)(v.l / w) * (int)(v.w / l))});
+    if(!fixed_suborders)throw runtime_error("fixed inputs only");
+    const int cap=n;
     if (cap < 1) return 0;
     for (int k = 0; k < n; k += cap) {
       int h = min(cap, n - k);
-      d.c.push_back({t[0], t[2], t[3], h * z / n, vector<It>(h, {l, w, z / n})});
+      d.c.push_back({t[0], t[2], t[3], z, vector<It>(h, {l, w, z / n})});
     }
   }
   ifstream g(di);
@@ -113,63 +113,9 @@ static bool build_metric_mds(D&d){
     double rel=abs(sqrt(dx*dx+dy*dy)-delta[i][j])/delta[i][j];sumrel+=rel;maxrel=max(maxrel,rel);}
   d.mds_stress=beststress;d.mds_mape=sumrel/pairs;d.mds_max_rel=maxrel;return true;
 }
-static bool ov(array<double, 4> a, array<double, 4> b) {
-  return a[0] < b[0] + b[2] - E && b[0] < a[0] + a[2] - E && a[1] < b[1] + b[3] - E && b[1] < a[1] + a[3] - E;
-}
-// Biased randomized Best-Fit and Touching-Perimeter trials (beta=.15).
-static double overlap_len(double a, double b, double c, double d) {
-  return max(0.0, min(b, d) - max(a, c));
-}
-struct PC { int item; array<double, 4> box; double score; };
-static bool pack_once(const vector<It>& src, const V& v, mt19937& rng, int rule) {
-  vector<It> left = src; vector<array<double, 4>> placed;
-  geometric_distribution<int> geo(.15); // beta in the paper
-  while (!left.empty()) { eq::checkpoint();
-    vector<pair<double,double>> pos{{0,0}};
-    for (auto b:placed) pos.push_back({b[0]+b[2],b[1]}), pos.push_back({b[0],b[1]+b[3]});
-    sort(pos.begin(),pos.end()); pos.erase(unique(pos.begin(),pos.end()),pos.end());
-    vector<vector<PC>> bypos(pos.size());
-    for(int k=0;k<(int)left.size();++k) for(int pi=0;pi<(int)pos.size();++pi) for(int rot=0;rot<2;++rot) {
-      auto [x,y]=pos[pi];
-      double w=rot?left[k].l:left[k].w, l=rot?left[k].w:left[k].l;
-      array<double,4> b{x,y,w,l};
-      if(x+w>v.w+E||y+l>v.l+E) continue;
-      bool free=true; for(auto q:placed) if(ov(b,q)){free=false;break;} if(!free) continue;
-      double score=0;
-      if(rule==0) {
-        double xmax=x+w,ymax=y+l; for(auto q:placed)xmax=max(xmax,q[0]+q[2]),ymax=max(ymax,q[1]+q[3]);
-        score=-(xmax*ymax);
-      } else {
-        score=(abs(x)<E?l:0)+(abs(y)<E?w:0)+(abs(x+w-v.w)<E?l:0)+(abs(y+l-v.l)<E?w:0);
-        for(auto q:placed){
-          if(abs(x+w-q[0])<E||abs(q[0]+q[2]-x)<E)score+=overlap_len(y,y+l,q[1],q[1]+q[3]);
-          if(abs(y+l-q[1])<E||abs(q[1]+q[3]-y)<E)score+=overlap_len(x,x+w,q[0],q[0]+q[2]);
-        }
-      }
-      bypos[pi].push_back({k,b,score});
-    }
-    int bp=-1;double bs=-I;
-    for(int pi=0;pi<(int)bypos.size();++pi)if(!bypos[pi].empty()){
-      sort(bypos[pi].begin(),bypos[pi].end(),[](const PC&a,const PC&b){return abs(a.score-b.score)>E?a.score>b.score:a.item<b.item;});
-      if(bypos[pi][0].score>bs+E)bs=bypos[pi][0].score,bp=pi;
-    }
-    if(bp<0)return false;
-    auto& candidates=bypos[bp];PC z=candidates[min((int)candidates.size()-1,geo(rng))];
-    placed.push_back(z.box); left.erase(left.begin()+z.item);
-  }
-  if(eq::enabled)eq::last_layout=placed;
-  return true;
-}
-static bool pack(const vector<It>& a, const V& v, mt19937& rng) {
-  // Exact constructive certificate for identical rectangles (common after an
-  // order line is split into transportable chunks); it cannot create a false
-  // feasible result and only avoids a stochastic false negative.
-  if(!a.empty()){
-    bool same=true;for(auto&t:a)if(abs(t.l-a[0].l)>E||abs(t.w-a[0].w)>E){same=false;break;}
-    if(same){int c1=(int)(v.l/a[0].l)*(int)(v.w/a[0].w),c2=(int)(v.l/a[0].w)*(int)(v.w/a[0].l);if(max(c1,c2)>=(int)a.size()){eq::grid(a,v,c1);return true;}}
-  }
-  for(int it=0;it<10;++it) if(pack_once(a,v,rng,0)||pack_once(a,v,rng,1)) return true;
-  return false;
+static bool pack(const vector<It>& items,const V& v,mt19937&) {
+  eq::checkpoint();
+  return unified_combo::pack(items,v.l,v.w,eq::last_layout);
 }
 struct SingletonPackingUnknown : runtime_error {
   explicit SingletonPackingUnknown(int order)
@@ -216,7 +162,7 @@ struct S {
     double best=I;int bestv=-1;
     for(int k=0;k<(int)d.v.size();++k){double candidate=raw_cost(x,k);
       // MS-BR flowchart: reject a non-improving vehicle before invoking
-      // either of the expensive two-dimensional packing heuristics.
+      // the FDPR loading oracle.
       if(candidate+E>=upper||wt>d.v[k].q+E)continue;
       if(pack(items,d.v[k],r)){eq::remember(x,k);if(candidate<best)best=candidate,bestv=k;}
     }
@@ -235,7 +181,7 @@ struct S {
       auto h=cache.find(key);if(h!=cache.end()&&rc(h->second)<bc)best=h->second,bc=rc(best);
       // With non-LIFO loading, feasibility depends on the customer set, not
       // its visit order. The route's vehicle has already passed the packing
-      // test, so reusing it avoids repeating the same stochastic certificate
+      // test, so reusing it avoids repeating the same loading certificate
       // for every permutation. Since project vehicles differ only in their
       // positive per-distance rate, the cheapest feasible vehicle remains
       // optimal for every ordering of this same set.
@@ -253,7 +199,8 @@ struct S {
     int vehicle;if(!feas_improving(x,rc(a)+rc(b),vehicle))return false;out={x,vehicle};return true;
   }
   vector<pair<int,int>> biased_edges(const vector<Edge>&base,const vector<char>*allowed=nullptr){
-    vector<Edge>pool,order;for(auto&e:base)if(!allowed||((*allowed)[e.u]&&(*allowed)[e.v]))pool.push_back(e);
+    // Keep rank sampling identical while avoiding repeated shifts of the full edge list.
+    deque<Edge>pool; vector<Edge>order;for(auto&e:base)if(!allowed||((*allowed)[e.u]&&(*allowed)[e.v]))pool.push_back(e);
     geometric_distribution<int>geo(.25);while(!pool.empty()){int k=min((int)pool.size()-1,geo(r));order.push_back(pool[k]);pool.erase(pool.begin()+k);}
     vector<pair<int,int>>edges;for(auto&e:order)edges.push_back({e.u,e.v});return edges;
   }
@@ -345,7 +292,7 @@ int native_main(int ac, char** av) {
       sol=s.improve_splitting(sol,base,route_cache,split_iters,split_policies,split_improvements);double value=s.cost(sol);
       s.observe(sol);if(value<best)best=value,bestsol=sol;
     } catch(SingletonPackingUnknown const&) {
-      // A randomized packing miss is not an infeasibility proof. Restart
+      // An unsuccessful loading heuristic leaves the load unresolved. Restart
       // within the unchanged wall-clock budget; never publish an incomplete solution.
     }
     ++starts;

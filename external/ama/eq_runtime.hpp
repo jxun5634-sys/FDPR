@@ -26,7 +26,7 @@ namespace eq {
 using Clock = std::chrono::steady_clock;
 using Layout = std::vector<std::array<double,4>>;
 struct Route { std::vector<int> orders; int vehicle; Layout layout; };
-inline const auto start = Clock::now();
+inline const auto start = unified_combo::start();
 inline const double seconds = std::getenv("EQ_SECONDS") ? std::stod(std::getenv("EQ_SECONDS")) : 1e100;
 inline const auto deadline = start + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::min(seconds,1e8)));
 inline const std::string directory = std::getenv("EQ_EVENTS") ? std::getenv("EQ_EVENTS") : "";

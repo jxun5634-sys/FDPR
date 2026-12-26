@@ -13,7 +13,7 @@ import time
 from fdpr.campaign import REPO, ROOT as FDPR, environment, save, setup, sha
 
 METHODS = ("fdpr", "sa", "ms-br", "ama", "hsa", "hybrid-psi", "hgs-bc", "pyvrp", "ils-sp", "vns")
-NATIVE_PACKING = {"sa", "ms-br", "ama", "hsa"}
+UNIFIED_METHODS = ("sa", "hsa", "ms-br", "ama")
 BUILD = REPO / "build"
 
 
@@ -30,8 +30,10 @@ def input_paths(case, method):
         raise ValueError("Each order CSV row must describe one nonempty fixed order")
     if len({row[0] for row in records}) != len(fixed):
         raise ValueError("Fixed order IDs must be unique")
-    if method == "fdpr" and any(row[10].strip() != "1" or not re.fullmatch(r"E[0-9]+", row[0]) for row in records):
-        raise ValueError("FDPR requires shareable=1 and fixed order IDs such as E000001")
+    if method in ("fdpr", *UNIFIED_METHODS) and any(
+        row[10].strip() != "1" or not re.fullmatch(r"E[0-9]+", row[0]) for row in records
+    ):
+        raise ValueError("The fixed-order comparison requires shareable=1 and fixed order IDs such as E000001")
     if len({order["start"] for order in fixed}) != 1:
         raise ValueError("All orders must share a depot")
     if any(not math.isfinite(matrix.get((a, b), math.inf)) or matrix[a, b] <= 0
@@ -92,6 +94,11 @@ def run_external(args, orders, distances):
     env.update(EQ_EVENTS=str(events), EQ_SECONDS=str(args.seconds),
                EQ_PROGRESS=str(args.output / "PROGRESS.json"),
                EQ_GEOMETRY=str(args.geometry or distances))
+    if method in UNIFIED_METHODS:
+        from unified_run import run_and_verify
+
+        return run_and_verify(args, command, env, orders, distances)
+
     started = time.monotonic()
     env.update(EQ_STARTED=str(started), EQ_DEADLINE_MONOTONIC=str(started + args.seconds))
     stdout = args.output / "stdout.log"
@@ -104,8 +111,7 @@ def run_external(args, orders, distances):
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
     elapsed = time.monotonic() - started
-    payloads = stdout.read_text(encoding="utf-8", errors="replace").splitlines() if method in {"sa", "hsa"} else []
-    payloads.extend(path.read_text(encoding="utf-8") for path in sorted(events.glob("*.json")))
+    payloads = (path.read_text(encoding="utf-8") for path in sorted(events.glob("*.json")))
     candidates = []
     for payload in payloads:
         if not payload.lstrip().startswith("{"):
@@ -116,28 +122,17 @@ def run_external(args, orders, distances):
             candidates.append(event)
 
     setup()
-    from verify_timed import load_contract, verify
+    from verify_timed import load_contract
     from verify_run import Packing, certify
 
     rejected = []
     contract = load_contract(orders, distances)
-    packing = None
-    if method == "hsa":
-        from external.hsa.audit import contract as hsa_contract, verify as verify_hsa
-
-        contract = hsa_contract(orders, distances)
-    elif method not in NATIVE_PACKING:
-        packing = Packing()
+    packing = Packing()
     result = dict(method=method, status="no_verified_incumbent", process_returncode=process.returncode,
                   process_elapsed_seconds=elapsed, incumbent_events=len(candidates), rejected=rejected)
     for event in sorted(candidates, key=lambda item: item["cost"]):
         try:
-            if method == "hsa":
-                audit = verify_hsa(event, contract)
-            elif method in NATIVE_PACKING:
-                audit = verify(event, contract)
-            else:
-                event, audit = certify(event, contract, packing)
+            event, audit = certify(event, contract, packing)
         except (ValueError, RuntimeError, IndexError, KeyError) as error:
             rejected.append(str(error))
             continue

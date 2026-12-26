@@ -112,17 +112,30 @@ public:
         if (!layout) {
             std::vector<int> canonical = ids;
             std::sort(canonical.begin(),canonical.end());
-            std::vector<Item> items;
-            for (int id : canonical) {
-                const auto& o = data.orders.at(id);
-                for (int k = 0; k < o.quantity; ++k) items.push_back({o.length,o.width,int(items.size())});
+            struct Box { double l,w; };
+            std::vector<Box> items;
+            for(int id:canonical) {
+                const auto& o=data.orders.at(id);
+                items.insert(items.end(),o.quantity,Box{o.length,o.width});
             }
             ++packing_calls;
-            auto packed = packing_search(items,v.width,rotate,leung_construct,packing_parameters,rng,stop);
-            constructions += packed.constructions;
-            if (packed.interrupted || stop()) return std::nullopt;
-            if (!packed.best.complete) throw std::runtime_error("native packing failed to construct a finite strip");
-            layout = std::make_shared<Layout>(std::move(packed.best));
+            unified_combo::Layout certificate;
+            Layout load;
+            if(unified_combo::pack(items,v.length,v.width,certificate)){
+                load.complete=true; load.height=0;
+                for(auto p:certificate) {
+                    load.placements.push_back({int(load.placements.size()),p[0],p[1],p[2],p[3]});
+                    load.height=std::max(load.height,p[1]+p[3]);
+                }
+                ++constructions;
+            } else {
+                // Uncertified loads only guide the penalized population. No proof of infeasibility.
+                // Area excess, with a one-centimetre minimum strip excess on this integer grid.
+                load.complete=false;
+                load.height=std::max(v.length+0.01,area(ids)/v.width);
+            }
+            if(stop())return std::nullopt;
+            layout=std::make_shared<Layout>(std::move(load));
             cache.store(ids,vehicle,layout);
         }
         Evaluation evaluation;
@@ -133,7 +146,7 @@ public:
         evaluation.capacity_violation = std::max(0.,weight(ids)-v.capacity);
         if (evaluation.area_violation <= eps) evaluation.area_violation = 0;
         if (evaluation.capacity_violation <= eps) evaluation.capacity_violation = 0;
-        evaluation.feasible = evaluation.area_violation == 0 && evaluation.capacity_violation == 0;
+        evaluation.feasible = layout->complete && evaluation.area_violation == 0 && evaluation.capacity_violation == 0;
         return Route{std::move(ids),vehicle,std::move(layout),evaluation};
     }
     std::optional<Route> choose_vehicle(const std::vector<int>& ids, bool feasible_only) {
@@ -188,7 +201,7 @@ public:
                 // accepts the order, instead of the paper's fixed-K restart.
                 auto route = choose_vehicle({id},true);
                 if (stop()) return std::nullopt;
-                if (!route) throw std::runtime_error("HSA native packer found no feasible singleton for order " + data.orders[id].id);
+                if (!route) throw std::runtime_error("No FDPR loading certificate for singleton for order " + data.orders[id].id);
                 result.push_back(std::move(*route));
             }
         }
@@ -269,7 +282,7 @@ public:
         Evaluation result; result.feasible = true;
         std::vector<int> cover(data.orders.size());
         for (const auto& r : routes) {
-            if (r.customers.empty() || r.customers.size() > 4 || !r.layout || !r.layout->complete)
+            if (r.customers.empty() || r.customers.size() > 4 || !r.layout || (r.evaluation.feasible && !r.layout->complete))
                 throw std::logic_error("incomplete route in HSA population");
             for (int id : r.customers)
                 if (id < 0 || id >= int(cover.size()) || cover[id]++) throw std::logic_error("coverage violation");

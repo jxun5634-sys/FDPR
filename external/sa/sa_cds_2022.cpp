@@ -2,6 +2,7 @@
 // LenovoPoc/PocEval is deliberately not referenced in this source.
 // Scenario adapters: open routes, unlimited fleet, rotation, <=4 orders/route,
 // and 500 cost for each additional order.
+#include "../common/combo_items.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -76,10 +77,8 @@ static bool load(const char* op, const char* dp, Data& x) {
     int n = atoi(f[5].c_str());
     double wt = atof(f[6].c_str()), l = atof(f[8].c_str()), w = atof(f[9].c_str());
     if (n <= 0 || wt <= 0 || l <= 0 || w <= 0) continue;
-    const auto& mx = x.v.back();
-    int byW = (int)floor(mx.q / (wt / n)), byA = (int)floor(mx.l * mx.w / (l * w));
-    int byG = max((int)floor(mx.l / l) * (int)floor(mx.w / w), (int)floor(mx.l / w) * (int)floor(mx.w / l));
-    int cap = fixed_suborders ? n : min({byW, byA, byG});
+    if(!fixed_suborders)throw runtime_error("fixed inputs only");
+    const int cap=n;
     if (cap < 1) {
       cerr << "unloadable order " << f[0] << "\n";
       return false;
@@ -90,7 +89,7 @@ static bool load(const char* op, const char* dp, Data& x) {
       c.id = f[0] + (n > cap ? "_sub_" + to_string(k / cap + 1) : "");
       c.start = f[2];
       c.end = f[3];
-      c.weight = take * wt / n;
+      c.weight = wt;
       c.items.assign(take, {l, w, wt / n});
       x.c.push_back(c);
     }
@@ -112,152 +111,6 @@ static double dist(const Data& d, const string& a, const string& b) {
   auto it = d.d.find({a, b});
   return it == d.d.end() ? 0 : it->second;
 }
-static bool overlap(const Rect& a, const Rect& b) {
-  return a.x < b.x + b.w - EPS && b.x < a.x + a.w - EPS && a.y < b.y + b.l - EPS && b.y < a.y + a.l - EPS;
-}
-static double touch(const Rect& r, const vector<Rect>& p, double W, double L, bool walls) {
-  double z = 0;
-  if (walls) {
-    if (abs(r.x) < EPS || abs(r.x + r.w - W) < EPS) z += r.l;
-    if (abs(r.y) < EPS || abs(r.y + r.l - L) < EPS) z += r.w;
-  }
-  for (auto& q : p) {
-    if (abs(r.x + r.w - q.x) < EPS || abs(q.x + q.w - r.x) < EPS)
-      z += max(0.0, min(r.y + r.l, q.y + q.l) - max(r.y, q.y));
-    if (abs(r.y + r.l - q.y) < EPS || abs(q.y + q.l - r.y) < EPS)
-      z += max(0.0, min(r.x + r.w, q.x + q.w) - max(r.x, q.x));
-  }
-  return z;
-}
-struct Placement {
-  int item = -1;
-  double x = 0, y = 0, w = 0, l = 0, score = 0;
-  bool set = false;
-};
-static bool point_occupied(double x, double y, const vector<Rect>& placed) {
-  for (const auto& r : placed)
-    if (x >= r.x - EPS && x < r.x + r.w - EPS && y >= r.y - EPS && y < r.y + r.l - EPS)
-      return true;
-  return false;
-}
-static void update_points(vector<pair<double, double>>& points, const Rect& q,
-                          const vector<Rect>& placed, double W, double L) {
-  points.push_back({q.x + q.w, q.y});
-  points.push_back({q.x, q.y + q.l});
-  vector<pair<double, double>> clean;
-  for (auto pt : points) {
-    if (pt.first < -EPS || pt.second < -EPS || pt.first > W - EPS || pt.second > L - EPS) continue;
-    if (point_occupied(pt.first, pt.second, placed)) continue;
-    bool duplicate = false;
-    for (auto old : clean)
-      if (abs(old.first - pt.first) <= EPS && abs(old.second - pt.second) <= EPS) {
-        duplicate = true;
-        break;
-      }
-    if (!duplicate) clean.push_back(pt);
-  }
-  points.swap(clean);
-}
-static bool fits(const Rect& q, const vector<Rect>& placed, double W, double L) {
-  if (q.x < -EPS || q.y < -EPS || q.x + q.w > W + EPS || q.y + q.l > L + EPS) return false;
-  for (const auto& r : placed)
-    if (overlap(q, r)) return false;
-  return true;
-}
-static bool better_position(const Placement& a, const Placement& b, int rule) {
-  if (!b.set) return true;
-  if (rule == 0) {
-    if (abs(a.x - b.x) > EPS) return a.x < b.x;
-    if (abs(a.y - b.y) > EPS) return a.y < b.y;
-  } else if (rule == 1) {
-    if (abs(a.y - b.y) > EPS) return a.y < b.y;
-    if (abs(a.x - b.x) > EPS) return a.x < b.x;
-  } else if (rule == 4 || rule == 5) {
-    if (abs(a.score - b.score) > EPS) return a.score < b.score;
-  } else {
-    if (abs(a.score - b.score) > EPS) return a.score > b.score;
-  }
-  if (a.item != b.item) return a.item < b.item;
-  if (abs(a.y - b.y) > EPS) return a.y < b.y;
-  if (abs(a.x - b.x) > EPS) return a.x < b.x;
-  if (abs(a.l - b.l) > EPS) return a.l > b.l;
-  return a.w > b.w + EPS;
-}
-static Placement best_placement(const vector<Item>& items, const vector<int>& candidates,
-                                const vector<pair<double, double>>& points,
-                                const vector<Rect>& placed, double W, double L,
-                                int rule, bool rotate) {
-  Placement best;
-  double usedW = 0, usedL = 0;
-  for (const auto& r : placed) {
-    usedW = max(usedW, r.x + r.w);
-    usedL = max(usedL, r.y + r.l);
-  }
-  for (int idx : candidates)
-    for (auto pt : points)
-      for (int rot = 0; rot < (rotate ? 2 : 1); ++rot) {
-        SA_CHECKPOINT();
-        double w = rot ? items[idx].l : items[idx].w;
-        double l = rot ? items[idx].w : items[idx].l;
-        if (rot && abs(items[idx].l - items[idx].w) <= EPS) continue;
-        Rect q{pt.first, pt.second, w, l};
-        if (!fits(q, placed, W, L)) continue;
-        Placement cur;
-        cur.item = idx;
-        cur.x = q.x;
-        cur.y = q.y;
-        cur.w = q.w;
-        cur.l = q.l;
-        cur.set = true;
-        if (rule == 2)
-          cur.score = touch(q, placed, W, L, true);
-        else if (rule == 3 || rule == 6)
-          cur.score = touch(q, placed, W, L, rule == 6);
-        else if (rule == 4)
-          cur.score = (W - q.x) * (L - q.y);
-        else if (rule == 5)
-          cur.score = max(usedW, q.x + q.w) * max(usedL, q.y + q.l);
-        else if (rule == 7) {
-          double touching = touch(q, placed, W, L, true);
-          cur.score = touching <= EPS ? INF : 2.0 * (q.w + q.l) / touching;
-        }
-        if (better_position(cur, best, rule)) best = cur;
-      }
-  return best;
-}
-// Heur1--Heur6 place a predefined item. Heur7 and Heur8 jointly select
-// the next item and its position, as specified in Section 5.1 of the paper.
-static bool pack_fixed_order(const vector<Item>& items, double L, double W,
-                             int rule, bool rotate) {
-  vector<Rect> placed;
-  vector<pair<double, double>> points = {{0, 0}};
-  for (int i = 0; i < (int)items.size(); ++i) {
-    auto q = best_placement(items, {i}, points, placed, W, L, rule, rotate);
-    if (!q.set) return false;
-    Rect r{q.x, q.y, q.w, q.l};
-    placed.push_back(r);
-    update_points(points, r, placed, W, L);
-  }
-  SA_PACK_WITNESS(placed);
-  return true;
-}
-static bool pack_select_item(const vector<Item>& items, double L, double W,
-                             int rule, bool rotate) {
-  vector<Rect> placed;
-  vector<pair<double, double>> points = {{0, 0}};
-  vector<int> remaining(items.size());
-  iota(remaining.begin(), remaining.end(), 0);
-  while (!remaining.empty()) {
-    auto q = best_placement(items, remaining, points, placed, W, L, rule, rotate);
-    if (!q.set) return false;
-    Rect r{q.x, q.y, q.w, q.l};
-    placed.push_back(r);
-    update_points(points, r, placed, W, L);
-    remaining.erase(find(remaining.begin(), remaining.end(), q.item));
-  }
-  SA_PACK_WITNESS(placed);
-  return true;
-}
 struct Solver {
   Data& d;
   mt19937 rng;
@@ -266,7 +119,8 @@ struct Solver {
   }
   string key(const vector<int>& r, int v) {
     string s = to_string(v) + ":";
-    for (int i : r) s += to_string(i) + ",";
+    auto ids=r; std::sort(ids.begin(),ids.end());
+    for (int i : ids) s += to_string(i) + ",";
     return s;
   }
   bool feasible(const vector<int>& r, int vi) {
@@ -288,56 +142,14 @@ struct Solver {
       }
     }
     if (wt > v.q + EPS || area > v.l * v.w + EPS) return cache[k] = false;
-    // Rotation adapter: for identical items, a full-grid arrangement is a
-    // constructive positive certificate. It prevents orientation tie-breaking
-    // in the paper's fixed-orientation heuristics from causing false negatives.
-    if (!it.empty()) {
-      bool identical = true;
-      for (const auto& item : it)
-        if (abs(item.l - it[0].l) > EPS || abs(item.w - it[0].w) > EPS) {
-          identical = false;
-          break;
-        }
-      if (identical) {
-        int direct = (int)floor((v.l + EPS) / it[0].l) * (int)floor((v.w + EPS) / it[0].w);
-        int rotated = (int)floor((v.l + EPS) / it[0].w) * (int)floor((v.w + EPS) / it[0].l);
-        if (max(direct, rotated) >= (int)it.size()) {
-          SA_GRID_WITNESS(it, v, direct);
-          SA_CACHE_WITNESS(k);
-          return cache[k] = true;
-        }
-      }
-    }
-    vector<vector<Item>> orders;
-    auto byL = it;
-    stable_sort(byL.begin(), byL.end(), [](const auto& a, const auto& b) { return a.l > b.l; });
-    orders.push_back(byL);
-    auto byW = it;
-    stable_sort(byW.begin(), byW.end(), [](const auto& a, const auto& b) { return a.w > b.w; });
-    orders.push_back(byW);
-    auto byArea = it;
-    stable_sort(byArea.begin(), byArea.end(), [](const auto& a, const auto& b) {
-      return a.l * a.w > b.l * b.w;
-    });
-    orders.push_back(byArea);
-    for (int tie = 0; tie < 3; ++tie) {
-      auto seq = it;
-      stable_sort(seq.begin(), seq.end(), [tie](const auto& a, const auto& b) {
-        if (a.visit != b.visit) return a.visit > b.visit;
-        if (tie == 0) return a.l > b.l;
-        if (tie == 1) return a.w > b.w;
-        return a.l * a.w > b.l * b.w;
-      });
-      orders.push_back(seq);
-    }
-    // The original paper fixes item orientation. Rotation is the explicit
-    // engineering adapter requested for this project.
-    for (int h = 0; h < 6; ++h)
-      for (const auto& o : orders)
-        if (pack_fixed_order(o, v.l, v.w, h, true)) { SA_CACHE_WITNESS(k); return cache[k] = true; }
-    if (pack_select_item(it, v.l, v.w, 6, true)) { SA_CACHE_WITNESS(k); return cache[k] = true; }
-    if (pack_select_item(it, v.l, v.w, 7, true)) { SA_CACHE_WITNESS(k); return cache[k] = true; }
-    return cache[k] = false;
+#ifdef SA_TIMED_ENTRY
+    auto& layout = timed_sa::last_layout;
+#else
+    unified_combo::Layout layout;
+#endif
+    if (!unified_combo::pack(it, v.l, v.w, layout)) return cache[k] = false;
+    SA_CACHE_WITNESS(k);
+    return cache[k]=true;
   }
   double route_cost(const Route& r) {
     if (r.c.empty()) return 0;
@@ -394,24 +206,39 @@ struct Solver {
     // new-route candidate of every eligible vehicle type at every insertion.
     for (int group = (int)d.v.size() - 1; group >= 0; --group) {
       vector<int> todo = groups[group];
+      // During insertion, a route only grows. Its size identifies its version
+      // for this group. Store every position separately to preserve EPS ties.
+      struct Prices { int version=-1; std::array<double,4> deltas{}; };
+      std::vector<std::vector<Prices>> memo(d.c.size());
+      for (int x:todo) memo[x].resize(s.size()+todo.size());
       while (!todo.empty()) {
+        SA_CHECKPOINT();
         double best_delta = INF;
         int best_todo = -1, best_route = -1, best_pos = -1, best_vehicle = -1;
         for (int ti = 0; ti < (int)todo.size(); ++ti) {
           int x = todo[ti];
           for (int ri = 0; ri < (int)s.size(); ++ri) {
-            if (s[ri].v < group) continue;
-            for (int pos = 0; pos <= (int)s[ri].c.size(); ++pos) {
-              Route candidate = s[ri];
-              candidate.c.insert(candidate.c.begin() + pos, x);
-              if (!feasible(candidate.c, candidate.v)) continue;
-              double delta = route_cost(candidate) - route_cost(s[ri]);
+            const int count=int(s[ri].c.size());
+            if (s[ri].v < group || count>=4) continue;
+            auto& cell=memo[x][ri];
+            if(cell.version!=count) {
+              cell.version=count;
+              cell.deltas.fill(INF);
+              for(int pos=0;pos<=count;++pos) {
+                Route candidate=s[ri];
+                candidate.c.insert(candidate.c.begin()+pos,x);
+                if(!feasible(candidate.c,candidate.v)) break; // order-independent loading
+                cell.deltas[pos]=route_cost(candidate)-route_cost(s[ri]);
+              }
+            }
+            for(int pos=0;pos<=count;++pos) {
+              const double delta=cell.deltas[pos];
               if (delta < best_delta - EPS) {
                 best_delta = delta;
                 best_todo = ti;
                 best_route = ri;
                 best_pos = pos;
-                best_vehicle = candidate.v;
+                best_vehicle = s[ri].v;
               }
             }
           }

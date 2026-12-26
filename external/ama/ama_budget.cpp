@@ -65,13 +65,12 @@ static bool load(const char* o, const char* di, D& d) {
     if (t.size() < 11) continue;
     int n = atoi(t[5].c_str());
     double z = atof(t[6].c_str()), l = atof(t[8].c_str()), w = atof(t[9].c_str());
-    const auto& v = d.v.back();
-    int cap = fixed_suborders ? n : min({(int)(v.q / (z / n)), (int)(v.l * v.w / (l * w)),
-                   max((int)(v.l / l) * (int)(v.w / w), (int)(v.l / w) * (int)(v.w / l))});
+    if(!fixed_suborders)throw runtime_error("fixed inputs only");
+    const int cap=n;
     if (cap < 1) return 0;
     for (int k = 0; k < n; k += cap) {
       int h = min(cap, n - k);
-      d.c.push_back({t[0], t[2], t[3], h * z / n, vector<It>(h, {l, w, z / n})});
+      d.c.push_back({t[0], t[2], t[3], z, vector<It>(h, {l, w, z / n})});
     }
   }
   ifstream g(di);
@@ -91,53 +90,9 @@ struct PackCfg {
   vector<int> rules, share;
   unsigned seed=1;
 };
-static bool ov(double x, double y, double w, double l, const vector<Placed>& p) {
-  for (auto& r : p)
-    if (x < r.x + r.w - E && r.x < x + w - E && y < r.y + r.l - E && r.y < y + l - E) return 1;
-  return 0;
-}
-static bool pack(vector<It> a, const V& v, const PackCfg& cfg) { eq::checkpoint();
-  if(!a.empty()){
-    bool same=true;for(auto&t:a)if(abs(t.l-a[0].l)>E||abs(t.w-a[0].w)>E){same=false;break;}
-    if(same){int c1=(int)(v.l/a[0].l)*(int)(v.w/a[0].w),c2=(int)(v.l/a[0].w)*(int)(v.w/a[0].l);if(max(c1,c2)>=(int)a.size()){eq::grid(a,v,c1);return true;}}
-  }
-  mt19937 local(cfg.seed ^ (unsigned)(a.size()*2654435761u));
-  if(cfg.random_order) shuffle(a.begin(),a.end(),local);
-  else sort(a.begin(),a.end(),[](const It&x,const It&y){return x.l*x.w>y.l*y.w;});
-  const vector<int>& rules=cfg.rules; const vector<int>& cut=cfg.share; int nr=rules.size();
-  vector<Placed> p;
-  for (int idx=0;idx<(int)a.size();++idx) {
-      auto it=a[idx]; int pct=(100*idx)/max(1,(int)a.size()),acc=0,rule=rules.back();
-      for(int h=0;h<nr;++h){acc+=cut[h];if(pct<acc){rule=rules[h];break;}}
-      vector<pair<double, double>> q = {{0, 0}};
-      for (auto& z : p) {
-        q.push_back({z.x + z.w, z.y});
-        q.push_back({z.x, z.y + z.l});
-      }
-      double bs = -I, bx = 0, by = 0, bw = 0, bl = 0;
-      for (auto [x, y] : q)
-        for (int ro = 0; ro < 2; ++ro) {
-          double w = ro ? it.l : it.w, l = ro ? it.w : it.l;
-          if (x + w > v.w + E || y + l > v.l + E || ov(x, y, w, l, p)) continue;
-          double sc=0;
-          if(rule==0)sc=-x*1e6-y; // minimum W coordinate
-          else if(rule==1)sc=-y*1e6-x; // minimum L coordinate
-          else if(rule==4){double mx=x+w,my=y+l;for(auto&z:p)mx=max(mx,z.x+z.w),my=max(my,z.y+z.l);sc=-mx*my;}
-          else {
-            if(rule==2)sc+=(abs(x)<E?l:0)+(abs(y)<E?w:0)+(abs(x+w-v.w)<E?l:0)+(abs(y+l-v.l)<E?w:0);
-            for(auto&z:p){
-              if(abs(x+w-z.x)<E||abs(z.x+z.w-x)<E)sc+=max(0.0,min(y+l,z.y+z.l)-max(y,z.y));
-              if(abs(y+l-z.y)<E||abs(z.y+z.l-y)<E)sc+=max(0.0,min(x+w,z.x+z.w)-max(x,z.x));
-            }
-          }
-          if (sc > bs) bs = sc, bx = x, by = y, bw = w, bl = l;
-        }
-      if (bs < -I / 2) {
-        return false;
-      }
-      p.push_back({bx, by, bw, bl});
-  }
-  eq::capture(p);return true;
+static bool pack(const vector<It>& items,const V& v,const PackCfg&) {
+  eq::checkpoint();
+  return unified_combo::pack(items,v.l,v.w,eq::last_layout);
 }
 struct A {
   D& d;
@@ -152,11 +107,6 @@ struct A {
   }
   void sample_pack_cfg(){
     gen_cost.clear();gen_edges.clear();
-    uniform_real_distribution<double>u(0,1);cfg.random_order=u(r)<.5;cfg.seed=r();
-    cfg.rules={0,1,2,3,4};shuffle(cfg.rules.begin(),cfg.rules.end(),r);
-    int nr=uniform_int_distribution<int>(2,3)(r);cfg.rules.resize(nr);cfg.share.clear();int remain=100;
-    for(int i=0;i<nr-1;++i){int hi=min(90,remain-5*(nr-i-1));int x=uniform_int_distribution<int>(5,hi)(r);cfg.share.push_back(x);remain-=x;}
-    cfg.share.push_back(remain);
   }
   string k(const P& p) {
     string s;
@@ -436,18 +386,7 @@ int native_main(int ac, char** av) {
   }
   cout << fixed << setprecision(2) << "cost=" << best.cost << " generations=" << G
        << " offspring_candidates=" << G << " max_vt=" << max_vt << " min_vt=" << min_vt << "\n";
-  cout << "best_pack_random_order=" << best.pack_cfg.random_order
-       << " best_pack_seed=" << best.pack_cfg.seed << " best_pack_rules=";
-  for (int i = 0; i < (int)best.pack_cfg.rules.size(); ++i) {
-    if (i) cout << ",";
-    cout << best.pack_cfg.rules[i];
-  }
-  cout << " best_pack_shares=";
-  for (int i = 0; i < (int)best.pack_cfg.share.size(); ++i) {
-    if (i) cout << ",";
-    cout << best.pack_cfg.share[i];
-  }
-  cout << "\n";
+  cout<<"packing=FDPR_COMBO\n";
   vector<int>seen(d.c.size());bool route_limit=!best.routes.empty(),packing=!best.routes.empty();double audited=0;
   for(int ri=0;ri<(int)best.routes.size();++ri){auto&q=best.routes[ri];audited+=q.cost;route_limit&=q.x.size()<=4;
     cout<<"route="<<(ri+1)<<" vehicle="<<(q.v+1)<<" fragments=";

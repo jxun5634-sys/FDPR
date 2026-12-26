@@ -6,7 +6,7 @@
 
 int main(int argc, char** argv) {
     using namespace hsa;
-    const auto started = std::chrono::steady_clock::now();
+    const auto started = unified_combo::start();
     auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count(); };
     try {
         if (argc < 3) {
@@ -38,6 +38,7 @@ int main(int argc, char** argv) {
         }
         if (seconds <= 0) throw std::runtime_error("seconds must be positive");
         Stop stop = [&] { return elapsed() >= seconds; };
+        if(!fixed||!rotate) throw std::runtime_error("requires fixed orders and rotation");
         auto data = load_industrial(argv[1],argv[2],fixed,stop);
         std::mt19937 rng(seed);
         RouteSearch routes(data,rng,PackingParameters(temperature,cooling,M),stop,rotate);
@@ -46,9 +47,8 @@ int main(int argc, char** argv) {
         std::cout << std::setprecision(17);
         std::cout << "{\"event\":\"configuration\",\"algorithm\":\"HSA\",\"customers\":" << data.orders.size()
                   << ",\"seed\":" << seed << ",\"seconds\":" << seconds << ",\"population\":20,\"introduced\":6,\"limit\":"
-                  << parameters.limit << ",\"iterations\":" << parameters.iterations << ",\"packing_m\":" << M
-                  << ",\"packing_m_source\":\"implementation_setting_unreported_in_HSA\",\"temperature\":" << temperature
-                  << ",\"cooling\":" << cooling << ",\"initial_alpha\":" << alpha << ",\"initial_beta\":" << beta
+                  << parameters.limit << ",\"iterations\":" << parameters.iterations << ",\"packing\":\"FDPR_COMBO\""
+                  << ",\"initial_alpha\":" << alpha << ",\"initial_beta\":" << beta
                   << ",\"fixed_input\":" << (fixed?"true":"false") << ",\"rotation\":" << (rotate?"true":"false") << "}\n" << std::flush;
         SwarmOperations<Routes> operations;
         operations.stop = stop;
@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
                 << ",\"cost\":" << source.evaluation.cost << ",\"routes\":[";
             bool first_route = true;
             for (const auto& r : source.solution) {
+                if(!r.layout->complete)throw std::logic_error("uncertified incumbent");
                 if (!first_route) out << ',';
                 first_route = false;
                 out << "{\"vehicle_index\":" << r.vehicle << ",\"customers\":[";

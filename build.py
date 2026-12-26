@@ -43,16 +43,29 @@ def build_packing():
         compile_target(BUILD / "packing" / library, [PACKING / s for s in sources], flags)
 
 
+def build_four():
+    """Build the four industrial solvers that emit FDPR packing witnesses."""
+    for name, source in (
+        ("sa", "sa/sa_cds_2022_timed.cpp"),
+        ("hsa", "hsa/hsa_zhang_2018.cpp"),
+        ("ms-br", "ms-br/ms_br.cpp"),
+        ("ama", "ama/ama_budget.cpp"),
+    ):
+        flags = ["-std=c++20", "-O3" if name == "ama" else "-O2", "-ffp-contract=off",
+                 "-pthread", "-DFDPR_FOUR_METHODS", "-include", str(EXTERNAL / "common/combo_items.hpp")]
+        if name in {"ama", "ms-br"}:
+            headers = "ama" if name == "ama" else "common"
+            flags.extend(["-include", str(EXTERNAL / headers / "eq_runtime.hpp")])
+        if name != "ama":
+            flags.append("-DNDEBUG")
+        compile_target(BUILD / name, [EXTERNAL / source], flags, ["-ldl"])
+
+
 def build_external():
     base = ["-O2", "-DNDEBUG", "-pthread"]
     shared = [*base, "-I" + str(EXTERNAL / "common"), "-include", str(EXTERNAL / "common/eq_runtime.hpp")]
-    for name, source in (
-        ("sa", "sa/sa_cds_2022_timed.cpp"),
-        ("ms-br", "ms-br/ms_br.cpp"),
-        ("hybrid-psi", "hybrid-psi/hybrid_psi.cpp"),
-        ("hsa", "hsa/hsa_zhang_2018.cpp"),
-    ):
-        compile_target(BUILD / name, [EXTERNAL / source], ["-std=c++20", *(base if name in {"sa", "hsa"} else shared)], ["-ldl"])
+    compile_target(BUILD / "hybrid-psi", [EXTERNAL / "hybrid-psi/hybrid_psi.cpp"],
+                   ["-std=c++20", *shared], ["-ldl"])
     for name, entry, vendor_path, options in (
         ("hgs-bc", "santini_main.cpp", "santini-paper/src", ["-std=c++17", "-DBATCH_MODE"]),
         ("pyvrp", "wouda_main.cpp", "pyvrp-paper/cpp", ["-std=c++20", "-DPYVRP_DOUBLE_PRECISION", "-DPYVRP_NO_TIME_WINDOWS"]),
@@ -64,7 +77,6 @@ def build_external():
             [*shared, *options, "-I" + str(vendor)], ["-ldl"],
         )
     for name, entry in (
-        ("ama", "ama_budget.cpp"),
         ("ils-sp", "modern/src/ils_cycle_main.cpp"),
         ("vns", "modern/src/vns_multistart_main.cpp"),
     ):
@@ -91,11 +103,13 @@ def build_trace():
         )
 
 
-def build_fdpr():
+def build_fdpr(decoder_only=False):
     flags = [
         "-std=c++20", "-O3", "-flto", "-fno-semantic-interposition",
         "-ffp-contract=off", "-DNDEBUG", "-fPIC", "-shared", "-msse4.1", "-D__declspec(x)=",
     ]
+    if decoder_only:
+        flags.remove("-flto")
     integration = NATIVE / "integration"
     for binary, bridge, problems, folder in (
         ("decoder_fast.so", "poc_eval_bridge_pruned.cpp", "problems_pruned.cpp", "build_decoder"),
@@ -108,6 +122,8 @@ def build_fdpr():
             NATIVE / "bin" / binary, [*sources, integration / "probe.cpp"],
             [*flags, *extra, "-I" + str(source), "-I" + str(integration)], ["-ldl"],
         )
+        if decoder_only:
+            return
     build_trace()
     compile_target(
         NATIVE / "own/poc_parallel_eval/_fdpr_native_swaps.so",
@@ -118,13 +134,14 @@ def build_fdpr():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("all", "fdpr", "external"), nargs="?", default="all")
+    parser.add_argument("target", choices=("all", "fdpr", "external", "four"), nargs="?", default="all")
     target = parser.parse_args().target
     build_packing()
+    if target in {"all", "external", "four"}:
+        build_four()
     if target in {"all", "external"}:
         build_external()
-    if target in {"all", "fdpr"}:
-        build_fdpr()
+    build_fdpr(decoder_only=target in {"external", "four"})
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// Equal-wall-time entry. The included native solver retains its RNG and decisions.
+// Equal-wall-time entry. FDPR packing on all load checks.
 // Only complete solutions at observation boundaries are eligible incumbents.
 #include <array>
 #include <chrono>
@@ -95,7 +95,7 @@ template<class S, class Q> void observe(S& solver, const Q& solution) {
 
 int main(int argc, char** argv) {
   using namespace timed_sa;
-  start = Clock::now();
+  start = unified_combo::start();
   if (argc != 6) {
     std::cerr << "usage: sa_cds_2022_timed orders.csv distance.csv seed Len seconds\n";
     return 2;
