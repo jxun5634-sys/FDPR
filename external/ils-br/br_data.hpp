@@ -1,5 +1,5 @@
 #pragma once
-// Input, fleet, metric MDS and savings shared by the two biased-randomization methods.
+// The industrial input and projection use the MS-BR conventions.
 #include <deque>
 #include <algorithm>
 #include <array>
@@ -36,10 +36,6 @@ struct D {
   map<pair<string, string>, double> m;
   map<string,array<double,2>> xy;
   double mds_stress=I,mds_mape=I,mds_max_rel=I;
-  // Positive native witnesses remain valid for these immutable fixed orders.
-  map<pair<int,int>,eq::Layout> singleton_witnesses;
-  size_t singleton_witness_reuses=0;
-  size_t singleton_search_misses=0;
 };
 struct R {
   vector<int> x;
@@ -122,20 +118,26 @@ struct SingletonPackingUnknown : runtime_error {
     : runtime_error("singleton packing search returned UNKNOWN, order="+to_string(order)) {}
 };
 
+static double road(const D& d, const string& from, const string& to) {
+  return from == to ? 0.0 : d.m.at({from, to});
+}
+
+// Open-route savings used for CWS edge ranking, as in the MS-BR adapter.
+// The subsequent merge test prices its actual endpoint order and vehicle.
 static vector<Edge> savings_list(const D& d) {
-  const auto& paths = industrial_paths::paths;
-  vector<double> direct(d.c.size());
-  for (int i = 0; i < int(d.c.size()); ++i)
-    direct[i] = paths.distance({i}) * d.v.front().c;
   vector<Edge> base;
   base.reserve(d.c.size() * (d.c.size() - 1) / 2);
+  const double rate = d.v.front().c;
   for (int i = 0; i < int(d.c.size()); ++i) {
     eq::checkpoint();
+    const auto& a = d.c[i];
+    const double da = road(d, a.a, a.b);
     for (int j = i + 1; j < int(d.c.size()); ++j) {
-      // The shared per-merge fee is constant for ranking. The full cost test
-      // below uses the selected vehicle and includes the fee.
-      double combined = d.v.front().c * paths.distance({i, j});
-      base.push_back({i, j, direct[i] + direct[j] - combined});
+      const auto& b = d.c[j];
+      const double db = road(d, b.a, b.b);
+      const double ij = rate * (da + road(d, a.b, b.b));
+      const double ji = rate * (db + road(d, b.b, a.b));
+      base.push_back({i, j, rate * da + rate * db - min(ij, ji)});
     }
   }
   sort(base.begin(), base.end(), [](const Edge& a, const Edge& b) { return a.saving > b.saving; });

@@ -85,16 +85,18 @@ def collect(process, directory, job):
     result = json.loads((directory / "RESULT.json").read_bytes())
     run = json.loads((directory / "RUN.json").read_bytes())
     if (result["status"] != "verified" or not result["coordinate_replay"]
-            or result.get("routing") != "exact-open-distinct-b4-fp64-v1"
-            or result["open_paths"]["orders_sha256"] != job["orders_sha"]
-            or result["open_paths"]["distances_sha256"] != job["distance_sha"]
             or result["rejected"] or not 0 <= result["best_at"] <= job["budget"]
             or (result["process_returncode"] and not (job["method"] == "fdpr"
                 and result["process_returncode"] == -9 and result["budget_stop"]))
             or run["order_sha256"] != job["orders_sha"] or run["distance_sha256"] != job["distance_sha"]
             or run["seed"] != job["seed"] or run["budget"] != job["budget"] or run["method"] != job["method"]):
         raise ValueError(f"Verification or identity mismatch in {directory}")
+    paths = result.get("open_paths", {})
     if job["method"] == "fdpr":
+        if (result.get("routing") != "exact-open-distinct-b4-fp64-v1"
+                or paths.get("orders_sha256") != job["orders_sha"]
+                or paths.get("distances_sha256") != job["distance_sha"]):
+            raise ValueError(f"FDPR table identity mismatch in {directory}")
         capture = json.loads((directory / "CAPTURE.json").read_bytes())
         selected = result["selected"]
         if (not selected["timely"] or selected["receipt_optimization_elapsed"] > job["budget"]
@@ -105,8 +107,11 @@ def collect(process, directory, job):
             source = directory / "work/stage/shared_base_pool.json"
             if not phase.get("base_pool_completed") or sha(source) != phase["base_pool_sha256"]:
                 raise ValueError(f"FDPR did not enter A3 with the audited pool in {directory}")
-    return dict(job, table_sha256=result["open_paths"]["table_sha256"],
-                build_seconds=result["open_paths"]["build_seconds"], cost=result["cost"], vehicles=result["vehicles"], best_at=result["best_at"],
+    elif (result.get("routing") != "native-" + job["method"] or "open_paths" in result
+          or (directory / "OPEN_PATH_TABLE.json").exists()):
+        raise ValueError(f"Expected the comparison solver's own routing in {directory}")
+    return dict(job, routing=result["routing"], table_sha256=paths.get("table_sha256"),
+                build_seconds=paths.get("build_seconds"), cost=result["cost"], vehicles=result["vehicles"], best_at=result["best_at"],
                 process_seconds=result["process_elapsed_seconds"], audit_seconds=result["audit_seconds"],
                 binary_sha256=result["binary_sha256"], solution_sha256=sha(directory / "BEST_CERTIFIED.json"))
 
@@ -116,7 +121,7 @@ def run_batch(jobs, output, cpus):
     running = {}
     costs = {}
     tables = {}
-    fieldnames = [*jobs[0], "table_sha256", "build_seconds", "cost", "vehicles", "best_at", "process_seconds", "audit_seconds",
+    fieldnames = [*jobs[0], "routing", "table_sha256", "build_seconds", "cost", "vehicles", "best_at", "process_seconds", "audit_seconds",
                   "binary_sha256", "solution_sha256"]
     with (output / "runs.csv").open("x", newline="") as runs, (output / "summary.csv").open("x", newline="") as summary:
         writer = csv.DictWriter(runs, fieldnames=fieldnames)
@@ -131,7 +136,7 @@ def run_batch(jobs, output, cpus):
                         if process.poll() is None:
                             continue
                         row = collect(process, output / job["id"], job)
-                        if tables.setdefault(job["case"], row["table_sha256"]) != row["table_sha256"]:
+                        if job["method"] == "fdpr" and tables.setdefault(job["case"], row["table_sha256"]) != row["table_sha256"]:
                             raise ValueError(f"Different tables for {job['case']}")
                         writer.writerow(row)
                         runs.flush()
@@ -175,8 +180,8 @@ def main():
                    repeat=0)
         directory = output / "checks" / method
         samples.append(collect(launch(job, directory, cpus[0]), directory, job))
-    if len({s["table_sha256"] for s in samples}) != 1:
-        raise ValueError("The five methods did not build identical open-path tables")
+    if [s["method"] for s in samples if s["table_sha256"]] != ["fdpr"]:
+        raise ValueError("Only FDPR may use the exact open-path table")
     save(output / "CHECK.json", dict(cases=len(cases), fixed_orders=sum(int(c["fixed_orders"]) for c in cases),
                                     planned=len(jobs), samples=samples))
     print(f"Checked {len(cases)} cases and {len(samples)} solvers. Plan contains {len(jobs)} trials.", flush=True)

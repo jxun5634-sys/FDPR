@@ -1,11 +1,10 @@
 // Industrial adaptation of Dominguez et al. (JORS 2016, doi:10.1057/jors.2015.48).
-// Figures 3 and 4 define the search. FDPR replaces the sequential loading
-// check in Figure 5 and supplies a complete cache of shortest open visits.
-#include "../common/br_data.hpp"
+// Figures 3 and 4 define the search and the memory of previously seen routes.
+// The industrial loading rule replaces the sequential check in Figure 5.
+#include "br_data.hpp"
 
 namespace {
 using Solution = vector<R>;
-using industrial_paths::paths;
 constexpr double alpha = .30;
 
 // Figure 3. Only a strict improvement earns credit. A single smaller
@@ -31,12 +30,17 @@ struct Search {
     const vector<Edge> savings;
     geometric_distribution<int> rank{alpha};
     size_t iterations = 0, improvements = 0, downgrades = 0, cache_hits = 0;
-    size_t edges_drawn = 0, merges = 0;
+    size_t edges_drawn = 0, merges = 0, route_hits = 0, reused_orders = 0;
+    unordered_map<string, vector<int>> seen_orders;
 
     Search(D& data, unsigned seed) : d(data), rng(seed), savings(savings_list(d)) {}
 
     double cost(const R& route) const {
-        return d.v.at(route.v).c * paths.distance(route.x) + 500.0 * (route.x.size() - 1);
+        const auto& first = d.c.at(route.x.at(0));
+        double km = road(d, first.a, first.b);
+        for (size_t i = 1; i < route.x.size(); ++i)
+            km += road(d, d.c[route.x[i-1]].b, d.c[route.x[i]].b);
+        return d.v.at(route.v).c * km + 500.0 * (route.x.size() - 1);
     }
     double cost(const Solution& solution) const {
         double total = 0;
@@ -70,8 +74,7 @@ struct Search {
         return false;
     }
 
-    // The order used by Clarke-Wright to join endpoints is separate from
-    // the visit order used for road charges and published delivery routes.
+    // CWS concatenates at the selected endpoints. Keep this order for pricing.
     bool join(const R& a, const R& b, int u, int v, R& out) {
         if (a.x.size() + b.x.size() > 4) return false;
         if ((u != a.x.front() && u != a.x.back()) ||
@@ -115,9 +118,27 @@ struct Search {
             ++merges;
         }
         erase_if(solution, [](const R& r) { return r.x.empty(); });
-        // applyCache: the exact cache dominates every earlier visit permutation.
-        for (auto& r : solution) r.x = paths.visits(r.x);
         return solution;
+    }
+
+    // Figure 3, line 8. Only a visit order encountered earlier in this run
+    // may replace the one just constructed. Packing is by fixed membership.
+    void apply_cache(Solution& solution) {
+        for (auto& r : solution) {
+            if (r.x.size() < 2) continue;
+            const auto key = eq::key(r.x, -1);
+            auto [entry, fresh] = seen_orders.try_emplace(key, r.x);
+            if (fresh) continue;
+            ++route_hits;
+            const R previous{entry->second, r.v};
+            const double delta = cost(previous) - cost(r);
+            if (delta < -E) {
+                r.x = previous.x;
+                ++reused_orders;
+            } else if (delta > E) {
+                entry->second = r.x;
+            }
+        }
     }
 
     // The paper specifies random adjacent routes, without a size law.
@@ -151,6 +172,7 @@ struct Search {
             nodes.insert(nodes.end(), base[i].x.begin(), base[i].x.end());
         }
         auto next = pack_and_route(nodes);
+        apply_cache(next);
         for (int i = 0; i < n; ++i) if (!removed[i]) next.push_back(base[i]);
         return next;
     }
@@ -166,6 +188,9 @@ struct Search {
         vector<int> all(d.c.size());
         iota(all.begin(), all.end(), 0);
         auto base = pack_and_route(all);
+        // The initial solution seeds the memory without changing any route.
+        for (const auto& r : base)
+            if (r.x.size() > 1) seen_orders.emplace(eq::key(r.x, -1), r.x);
         double base_cost = cost(base), best = base_cost;
         publish(base, best);
         Demon demon;
@@ -192,7 +217,8 @@ struct Search {
         cerr << "ILS_BR alpha=" << alpha << " iterations=" << iterations
              << " upgrades=" << improvements << " downgrades=" << downgrades
              << " edges=" << edges_drawn << " merges=" << merges
-             << " cache_hits=" << cache_hits << '\n';
+             << " cache_hits=" << cache_hits << " route_hits=" << route_hits
+             << " reused_orders=" << reused_orders << '\n';
     }
 };
 }  // namespace
@@ -203,7 +229,6 @@ int main(int argc, char** argv) {
         if (argc != 4 || !eq::enabled) throw invalid_argument("use run.py ils-br");
         D data;
         if (!load(argv[1], argv[2], data)) throw runtime_error("input load failed");
-        paths.load(data.c.size());
         init_geometry(data, argv[1]);
         Search search(data, stoul(argv[3]));
         search.run();

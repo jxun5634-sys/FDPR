@@ -58,8 +58,6 @@ def build_comparisons(target):
     for name, source in methods:
         flags = ["-std=c++20", "-O3" if name == "ama" else "-O2", "-ffp-contract=off",
                  "-pthread", "-DFDPR_FOUR_METHODS", "-include", str(EXTERNAL / "common/combo_items.hpp")]
-        if name != "hsa":
-            flags.extend(["-include", str(EXTERNAL / "common/industrial_paths.hpp")])
         if name in {"ama", "ms-br", "ils-br"}:
             headers = "ama" if name == "ama" else "common"
             flags.extend(["-include", str(EXTERNAL / headers / "eq_runtime.hpp")])

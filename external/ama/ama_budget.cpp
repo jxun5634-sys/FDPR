@@ -116,11 +116,11 @@ struct A {
   bool segment(const P& p, int st, int end, DecRoute& out) {
     double wt=0; vector<It> items;
     for(int h=st;h<end;++h){int x=p[h];wt+=d.c[x].z;items.insert(items.end(),d.c[x].x.begin(),d.c[x].x.end());}
+    auto dc=[&](const string&a,const string&b){auto q=d.m.find({a,b});return q==d.m.end()?0.0:q->second;};
     out={vector<int>(p.begin()+st,p.begin()+end),-1,I};
-    const double km = industrial_paths::paths.distance(out.x);
     for(int vi=0;vi<(int)d.v.size();++vi)if(wt<=d.v[vi].q+E&&pack(items,d.v[vi],cfg)){
-      eq::remember(out.x,vi);
-      double c=d.v[vi].c * km + 500.0 * (end-st-1);
+      eq::remember(out.x,vi);double c=d.v[vi].c*dc(d.c[p[st]].a,d.c[p[st]].b)+500*(end-st-1);
+      for(int h=st+1;h<end;++h)c+=d.v[vi].c*dc(d.c[p[h-1]].b,d.c[p[h]].b);
       if(c<out.cost)out.v=vi,out.cost=c;
     }
     return out.v>=0;
@@ -132,7 +132,8 @@ struct A {
     }
     vector<DecRoute> z;
     for(int end=n;end>0;){int st=pre[end];if(st<0)return {};DecRoute q;segment(p,st,end,q);q.v=veh[end];
-      q.cost=d.v[q.v].c * industrial_paths::paths.distance(q.x) + 500.0 * (end-st-1);
+      q.cost=d.v[q.v].c*(d.m.count({d.c[p[st]].a,d.c[p[st]].b})?d.m.at({d.c[p[st]].a,d.c[p[st]].b}):0.0)+500*(end-st-1);
+      for(int h=st+1;h<end;++h)q.cost+=d.v[q.v].c*(d.m.count({d.c[p[h-1]].b,d.c[p[h]].b})?d.m.at({d.c[p[h-1]].b,d.c[p[h]].b}):0.0);
       z.push_back(q);end=st;
     }
     reverse(z.begin(),z.end());return z;
@@ -171,7 +172,7 @@ static void consider_best(A& a, const P& candidate, BestSnapshot& best) {
   best.cost = cost;
   best.pack_cfg = a.cfg;
   best.routes = move(routes);
-  if(eq::enabled){vector<eq::Route> rs;for(auto const&r:best.routes)rs.push_back(eq::route(industrial_paths::paths.visits(r.x),r.v,true));eq::publish(rs,best.cost,a.d.c.size());}
+  if(eq::enabled){vector<eq::Route> rs;for(auto const&r:best.routes)rs.push_back(eq::route(r.x,r.v,true));eq::publish(rs,best.cost,a.d.c.size());}
 }
 static P rnd(int n, mt19937& r) {
   P p(n);
@@ -302,7 +303,6 @@ int native_main(int ac, char** av) {
   }
   D d;
   if (!load(av[1], av[2], d)) return 3;
-  industrial_paths::paths.load(d.c.size());
   int seed = ac > 3 ? atoi(av[3]) : 42, G = ac > 4 ? atoi(av[4]) : 150;
   double max_vt = ac > 5 ? atof(av[5]) : 0.8, min_vt = ac > 6 ? atof(av[6]) : -0.2;
   if (!(max_vt > min_vt)) {
