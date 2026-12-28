@@ -7,7 +7,7 @@ import time
 from itertools import groupby, permutations
 
 from fdpr.campaign import save, sha
-from verify_run import Packing, certify
+from verify_run import PACKING_POLICY, Packing, certify
 from verify_timed import load_contract, verify
 
 
@@ -95,7 +95,7 @@ def run_and_verify(args, command, env, orders, distances):
     save(output / "HISTORY.json", history)
     result = dict(method=args.method, status="no_verified_incumbent", process_returncode=process.returncode,
                   process_elapsed_seconds=elapsed, incumbent_events=len(history), rejected=[],
-                  packing_policy="FDPR_COMBO", binary_sha256=sha(command[0]),
+                  packing_policy=PACKING_POLICY, binary_sha256=sha(command[0]),
                   routing="native-" + args.method)
     diagnostics = stderr.read_text(errors="replace")
     original = args.method == "ils-br" and getattr(args, "original_packing", False)

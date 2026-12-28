@@ -2,7 +2,7 @@
 // Generated reusable scratch buffers; no decision cache.
 // Generated exact blocker-mask acceleration.
 // Own bounded relocation: at most two blockers, all positive layouts validated.
-#include "../need1_audit_20260915/tier_direct_scheduled.inc"
+#include "tier_direct_scheduled.inc"
 #include <bit>
 namespace refit{
 struct R{int x=0,y=0,w=0,h=0;};
@@ -80,7 +80,7 @@ static bool repair_small(int n,const int*d,std::vector<R>&out,int missing,int W,
   }}
  }return false;
 }
-#include "large_repair.inc"
+#include "optimized_large_repair.inc"
 static std::array<std::vector<R>,5>& partial_buffers(){thread_local std::array<std::vector<R>,5>p;return p;}
 static std::vector<R>& repair_buffer(){thread_local std::vector<R>p;return p;}
 struct RR:Runner{
@@ -99,14 +99,14 @@ struct RR:Runner{
    for(int i=0;i<n;i++){auto p=layout[i];out[4*i]=p.x;out[4*i+1]=p.y;out[4*i+2]=p.w;out[4*i+3]=p.h;}return 1;
   }
   int status=Runner::attempt(code,out);
-  if(status==0&&code>=0&&code<250){int g=code/50;if(g<4){if(o[g])capture(*o[g],g);}else if(c)capture(*c,g);}
+  if(status==0&&code>=0&&code<640){int g=code/128;if(g<4){if(o[g])capture(*o[g],g);}else if(c)capture(*c,g);}
   return status;
  }
 };
 }
 extern "C" __declspec(dllexport) int schedule_refit_pack(const int*codes,int count,int n,const int*dims,int L,int W,int*out,uint64_t*ns){
  auto start=std::chrono::steady_clock::now();int status=0;
- if(!codes||!dims||!out||!ns||n<1||n>256||count<1||count>300||L<=0||W<=0||L>4096||W>4096)return -1;
+ if(!codes||!dims||!out||!ns||n<1||n>256||count<1||count>700||L<=0||W<=0||L>4096||W>4096)return -1;
  int64_t area=0;for(int i=0;i<n;i++){int w=dims[2*i],h=dims[2*i+1];if(w<1||h<1||w>4096||h>4096)return -1;area+=int64_t(w)*h;}
  if(area>int64_t(L)*W){*ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();return 0;}
  try{refit::RR runner(n,dims,L,W);for(int j=0;j<count;j++){status=runner.attempt_refit(codes[j],out);if(status)break;}}catch(...){status=-3;}

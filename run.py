@@ -211,15 +211,25 @@ def main():
         required.extend(FDPR / "native/bin" / name for name in ("routeeval.so", "decoder_trace.so"))
     else:
         required.append(BUILD / args.method)
+    if not args.original_packing:
+        required.append(BUILD / "packing/full64/full64.so")
     if missing := [str(path) for path in required if not path.is_file()]:
         target = " ils-br-original" if args.original_packing else ""
         parser.error(f"Missing build artifacts. Run python build.py{target}. " + ", ".join(missing))
+    if args.original_packing:
+        policy = "ILS_BR_TP_BF_V1"
+    else:
+        from verify_run import PACKING_POLICY, require_full64
+        require_full64(required)
+        policy = PACKING_POLICY
     os.sched_setaffinity(0, cpus[:args.workers])
     args.output.mkdir(parents=True, exist_ok=False)
     save(args.output / "RUN.json", dict(method=args.method, seed=args.seed, case=str(args.input),
          budget=args.seconds, workers=args.workers, order_sha256=sha(orders), distance_sha256=sha(distances),
-         geometry_sha256=sha(args.geometry or distances)))
+         geometry_sha256=sha(args.geometry or distances), packing_policy=policy,
+         native_sha256={str(path.relative_to(REPO)): sha(path) for path in required}))
     result = run_fdpr(args, count) if args.method == "fdpr" else run_external(args, orders, distances)
+    result["packing_policy"] = policy
     save(args.output / "RESULT.json", result)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "verified" else 1

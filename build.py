@@ -21,7 +21,7 @@ def compile_target(output, sources, flags=(), libraries=()):
     with TemporaryDirectory(prefix=".compile-", dir=output.parent) as scratch:
         temporary = Path(scratch) / output.name
         subprocess.run(
-            [CXX, *flags, *map(str, sources), *libraries, "-o", str(temporary)],
+            [CXX, *flags, "-I" + str(PACKING), *map(str, sources), *libraries, "-o", str(temporary)],
             check=True,
         )
         temporary.replace(output)
@@ -31,7 +31,7 @@ def build_packing():
     flags = ["-std=c++20", "-O3", "-ffp-contract=off", "-shared", "-fPIC", "-DNDEBUG", "-D__declspec(x)="]
     rect = PACKING / "fast_constructive_20260914/vendor/RectangleBinPack"
     jobs = [
-        ("need1_tail_20260915/sweep.so", ["need1_tail_20260915/sweep.cpp"]),
+        ("full64/full64.so", ["full64/full64.cpp"]),
         ("native_goal_20260915/shared_only_adapt.so", ["native_goal_20260915/shared_only_adapt.cpp"]),
         ("need1_audit_20260915/need1_maxrects.so", [
             "need1_audit_20260915/maxrects_family_bridge.cpp",

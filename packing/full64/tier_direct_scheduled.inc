@@ -52,8 +52,8 @@ struct Runner{
    if(m>=4&&m<15&&oldfn)return oldfn(m-4,n,dims,L,W,out,&ns);
    return -4;
   }
-  if(code<0||code>=250)return -4;
-  int group=code/50,rank=(code%50)/2,rot=code%2;
+  if(code<0||code>=640)return -4;
+  int group=code/128,rank=(code%128)/2,rot=code%2;
   if(rank>=(int)seeds.size())return 0;
   int id=seeds[rank];if(rot&&dims[2*id]==dims[2*id+1])return 0;
   if(group<4){if(!o[group]){auto&slot=workspace().o[group];
@@ -65,14 +65,14 @@ struct Runner{
 };
 extern "C" __declspec(dllexport) int schedule_pack(const int*codes,int count,int n,const int*dims,int L,int W,int*out,uint64_t*ns){
  auto start=std::chrono::steady_clock::now();int status=0;
- if(n<1||n>256||count<1||count>300||L<=0||W<=0)return -1;
+ if(n<1||n>256||count<1||count>700||L<=0||W<=0)return -1;
  try{Runner runner(n,dims,L,W);for(int j=0;j<count;j++){status=runner.attempt(codes[j],out);if(status)break;}}catch(...){status=-3;}
  *ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();return status;
 }
 extern "C" __declspec(dllexport) int attempt_catalog(int n,const int*dims,int L,int W,int*flags,uint64_t*times){
  if(n<1||n>256||L<=0||W<=0)return -1;
  try{Runner runner(n,dims,L,W);int out[1024];
-  for(int code=0;code<250;code++){
+  for(int code=0;code<640;code++){
    auto start=std::chrono::steady_clock::now();flags[code]=runner.attempt(code,out);
    times[code]=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
    if(flags[code]<0)return flags[code];

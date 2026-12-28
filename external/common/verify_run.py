@@ -4,10 +4,23 @@ import ctypes as ct, json, os, sys, time, importlib.util
 R=Path(__file__).resolve().parents[2]
 from verify_timed import load_contract,verify,VEHICLES
 
+PACKING_POLICY = "full64_9003"
+
+
+def require_full64(paths):
+    # The loader resolves this exact entry point with dlsym. Check every
+    # solver and replay binary before opening an output directory.
+    for path in paths:
+        if b"full64_uncached_pack\0" not in path.read_bytes():
+            raise RuntimeError(f"Stale packing interface in {path}. Run python build.py all")
+
+
 class Packing:
     def __init__(self,dll='decoder_fast'):
         os.environ['MSHPRP_COMBO_DIR']=str(R/'build/packing')
-        self.dll=ct.CDLL(str(R/f'fdpr/native/bin/{dll}.so'))
+        path = R / f'fdpr/native/bin/{dll}.so'
+        require_full64([path])
+        self.dll = ct.CDLL(str(path))
         self.fn=self.dll.combo_pack_cm
         self.fn.argtypes=[ct.POINTER(ct.c_int),ct.c_int,ct.c_int,ct.c_int,ct.POINTER(ct.c_int)]
         self.fn.restype=ct.c_int
@@ -39,7 +52,7 @@ def certify(event,contract,packing):
         if layout is None:raise ValueError('UNKNOWN under new combination for submitted vehicle/items')
         # Native x is vehicle length axis; independent verifier uses width-axis x.
         route['rectangles']=[[y/100,x/100,h/100,w/100] for x,y,w,h in layout]
-        route['packing_policy']='budget54_bssf_tier_need1_tail'
+        route['packing_policy']=PACKING_POLICY
     audit=verify(event,contract)
     audit['certificate_source']='deterministic_replay_of_same_cpp_oracle_fixed_assignments'
     return event,audit

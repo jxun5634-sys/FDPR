@@ -28,6 +28,12 @@ The default input is an [eight-order synthetic case](examples/toy). Use `--input
 
 `RESULT.json` reports the run status. When a solution passes verification, `BEST_CERTIFIED.json` records the solution and its packing certificate. For FDPR, `work/` contains the multistart results, the initial route pool, and the route-pool recourse records. The command exits with a nonzero status if no candidate from within the run budget passes verification.
 
+## Common packing procedure
+
+FDPR and the comparison methods share the [full64 kernel](packing/full64/full64.cpp) and [plan 9003](packing/full64/frozen_plan.h). Rebuild with `python build.py all` after updating. The runner checks the native packing interface before starting a trial and records `full64_9003` in `RUN.json` and `RESULT.json`. Keep results obtained with the previous budget54 procedure separate. The optional ILS-BR `--original-packing` experiment still uses TP and BF.
+
+The kernel accepts up to 256 rectangles and 64 distinct dimension pairs after rotation normalization. Dimensions are integer centimeters in 1–4096. The schedule tries construction groups G3 and G4, four auxiliary constructions, groups G0 through G2, and five repair steps. It skips absent seed types and redundant square rotations and stops at the first complete layout. A failed search gives no proof of infeasibility.
+
 ## Industrial cases
 
 The 48 cases in Section 5.2 and Table S3 are in [`data/industrial/`](data/industrial/). Each case directory uses the paper's case label and contains the two CSV inputs described below. [`cases.csv`](data/industrial/cases.csv) gives the order counts, experimental time budgets in seconds, and SHA-256 hashes of both input files.

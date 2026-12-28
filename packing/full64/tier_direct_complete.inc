@@ -28,6 +28,15 @@ struct Core{
  const vector<Item>&a;int W,H;vector<int>un;vector<Rect>out;uint32_t remaining=0;vector<unsigned char>present;int remaining_count=0;
  struct Candidate{int id=-1,rot=0,value=0;};
  uint32_t wm[65],hm[65],wl[65],hl[65];bool mask_ok=false;
+ int type_heads[256],type_starts[256],next_same[256],type_of[256],num_types=0;
+ void reset_types(){num_types=0;
+  for(int i=0;i<(int)a.size();i++){
+   if(i==0||a[i].w!=a[i-1].w||a[i].h!=a[i-1].h)type_starts[num_types++]=i;
+   type_of[i]=num_types-1;
+   next_same[i]=(i+1<(int)a.size()&&a[i].w==a[i+1].w&&a[i].h==a[i+1].h)?i+1:-1;
+  }
+ }
+ void remove_head(int i){int t=type_of[i];while(type_heads[t]>=0&&!present[type_heads[t]])type_heads[t]=next_same[type_heads[t]];}
  void reset_simd(){
   mask_ok=a.size()<=25&&W>0&&H>0&&W<=64&&H<=64;
   std::fill(wm,wm+65,0);std::fill(hm,hm+65,0);
@@ -35,7 +44,7 @@ struct Core{
    auto t=a[i];if(i>=25){mask_ok=false;continue;}if(t.w<1||t.h<1||t.w>64||t.h>64){mask_ok=false;continue;}
    wm[t.w]|=1u<<i;hm[t.h]|=1u<<i;
   }
-  wl[0]=hl[0]=0;for(int z=1;z<=64;z++){wl[z]=wl[z-1]|wm[z];hl[z]=hl[z-1]|hm[z];}
+  wl[0]=hl[0]=0;for(int z=1;z<=64;z++){wl[z]=wl[z-1]|wm[z];hl[z]=hl[z-1]|hm[z];}if(!mask_ok)reset_types();else num_types=0;
  }
  static uint32_t eq(const uint32_t*m,int v){return v>=1&&v<=64?m[v]:0;}
  static uint32_t le(const uint32_t*m,int v){return v<1?0:m[min(v,64)];}
@@ -126,7 +135,7 @@ struct Core{
   int lo=min(L,R),hi=max(L,R),top=boundary?0:height();
   Candidate chosen;int bestRank=8,bestValue=2147483647;
   if(mask_ok)chosen=tier_choose<boundary>(width,base,L,R,top);
-  else for(int i=0;i<(int)a.size();i++){if(!present[i])continue;
+  else for(int ti=0;ti<num_types;ti++){int i=type_heads[ti];if(i<0)continue;
    for(int rot=0;rot<2;rot++){
     int w=rot?a[i].h:a[i].w,h=rot?a[i].w:a[i].h;
     if(w>width||base+h>H||(rot&&w==h))continue;
@@ -149,15 +158,15 @@ struct Core{
   if(base+h>H){exhausted=true;return;}
   bool left=boundary?k==0:std::abs(h-L)<std::abs(h-R);
   int x=left?b.x:b.x+b.w-w;out[i]={x,base,w,h};
-  if(i<25)remaining&=~(1u<<i);present[i]=0;--remaining_count;update(k,x,w,base+h);
+  if(i<25)remaining&=~(1u<<i);present[i]=0;if(!mask_ok)remove_head(i);--remaining_count;update(k,x,w,base+h);
  }
  bool failed(){un.clear();for(int i=0;i<(int)a.size();i++)if(present[i])un.push_back(i);return false;}
  bool attempt(int first,int rot){
   lost=0;exhausted=false;count=0;serial=0;un.clear();std::fill(out.begin(),out.end(),Rect{});
-  remaining=a.size()<=25?(1u<<(int)a.size())-1:0;present.assign(a.size(),1);remaining_count=(int)a.size();
+  remaining=a.size()<=25?(1u<<(int)a.size())-1:0;present.assign(a.size(),1);remaining_count=(int)a.size();std::copy(type_starts,type_starts+num_types,type_heads);
   int x=rot?a[first].h:a[first].w,y=rot?a[first].w:a[first].h;
   if(x>W||y>H||slack<0)return failed();
-  if(first<25)remaining&=~(1u<<first);present[first]=0;--remaining_count;out[first]={0,0,x,y};s[count++]={0,x,y,serial++};
+  if(first<25)remaining&=~(1u<<first);present[first]=0;if(!mask_ok)remove_head(first);--remaining_count;out[first]={0,0,x,y};s[count++]={0,x,y,serial++};
   if(x<W)s[count++]={x,W-x,0,serial++};
   int guard=0;
   while(remaining_count){
