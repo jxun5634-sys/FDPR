@@ -4,10 +4,29 @@ import math
 import re
 import subprocess
 import time
+from itertools import groupby, permutations
 
 from fdpr.campaign import save, sha
 from verify_run import Packing, certify
 from verify_timed import load_contract, verify
+
+
+def verify_ils_order(event, contract):
+    """Check the submitted open path independently, by distinct stops."""
+    fixed, distances = contract
+    for number, route in enumerate(event["routes"], 1):
+        ids = route["customers"]
+        depot = fixed[ids[0]]["start"]
+        stops = tuple(city for city, _ in groupby(fixed[i]["end"] for i in ids))
+        if len(stops) != len(set(stops)):
+            raise ValueError(f"ILS-BR route {number} revisits a destination")
+
+        def length(order):
+            return sum(distances[a, b] if a != b else 0.0
+                       for a, b in zip((depot,) + order, order))
+
+        if length(stops) > min(map(length, permutations(stops))) + 1e-8:
+            raise ValueError(f"ILS-BR route {number} has a shorter legal permutation")
 
 
 def run_and_verify(args, command, env, orders, distances):
@@ -78,7 +97,8 @@ def run_and_verify(args, command, env, orders, distances):
                   process_elapsed_seconds=elapsed, incumbent_events=len(history), rejected=[],
                   packing_policy="FDPR_COMBO", binary_sha256=sha(command[0]),
                   routing="native-" + args.method)
-    counts = re.findall(r"^COMBO (\d+) (\d+) (\d+) (\d+)$", stderr.read_text(errors="replace"), re.M)
+    diagnostics = stderr.read_text(errors="replace")
+    counts = re.findall(r"^COMBO (\d+) (\d+) (\d+) (\d+)$", diagnostics, re.M)
     if process.returncode or len(counts) != 1:
         result.update(status="solver_error", rejected=["Check stderr.log and rebuild the comparison solvers"])
         return result
@@ -92,6 +112,11 @@ def run_and_verify(args, command, env, orders, distances):
             raise ValueError("Inconsistent packing counters")
         contract = load_contract(orders, distances)
         submitted = verify(best, contract)
+        if args.method == "ils-br":
+            if "order=local-permutation-v1 " not in diagnostics:
+                raise ValueError("Rebuild ILS-BR with local route permutations")
+            verify_ils_order(best, contract)
+            result["visit_order"] = "local-permutation-v1"
         replay, audit = certify(best, contract, Packing())
         if submitted["cost"] != audit["cost"] or any(
             a["rectangles"] != b["rectangles"] for a, b in zip(best["routes"], replay["routes"], strict=True)

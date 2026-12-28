@@ -1,5 +1,5 @@
 // Industrial adaptation of Dominguez et al. (JORS 2016, doi:10.1057/jors.2015.48).
-// Figures 3 and 4 define the search and the memory of previously seen routes.
+// Figures 3 and 4 define the search. The local ordering rule is documented in README.md.
 // The industrial loading rule replaces the sequential check in Figure 5.
 #include "br_data.hpp"
 
@@ -121,23 +121,57 @@ struct Search {
         return solution;
     }
 
-    // Figure 3, line 8. Only a visit order encountered earlier in this run
-    // may replace the one just constructed. Packing is by fixed membership.
+    // Several fixed orders can share a stop. Nonmetric roads can make an
+    // illegal return to that stop cheaper than any legal permutation.
+    bool single_visit(const R& route) const {
+        const auto& x = route.x;
+        for (size_t i = 2; i < x.size(); ++i) {
+            const auto& city = d.c[x[i]].b;
+            if (city == d.c[x[i-1]].b) continue;
+            for (size_t j = 0; j + 1 < i; ++j)
+                if (city == d.c[x[j]].b) return false;
+        }
+        return true;
+    }
+
+    // Project implementation of improveNodesOrder (Juan et al., 2011, Fig. 7).
+    // Enumerate only this already packed route (<= 4! orders). Keep its
+    // vehicle, certificate, and the incoming order when it ties for best.
+    void improve_nodes_order(R& route) const {
+        R candidate = route;
+        auto& x = candidate.x;
+        double best = single_visit(route) ? cost(route) : I;
+        sort(x.begin(), x.end());
+        do {
+            if (!single_visit(candidate)) continue;
+            const double value = cost(candidate);
+            if (value < best - E) {
+                best = value;
+                route.x = x;
+            }
+        } while (next_permutation(x.begin(), x.end()));
+        if (best == I) throw logic_error("no legal order for a packed route");
+    }
+
+    // Figure 3, line 8. Cache only fully improved orders within this run.
+    // A different vehicle changes the rate, not the minimizing visit order.
     void apply_cache(Solution& solution) {
         for (auto& r : solution) {
             if (r.x.size() < 2) continue;
+            eq::checkpoint();
             const auto key = eq::key(r.x, -1);
-            auto [entry, fresh] = seen_orders.try_emplace(key, r.x);
-            if (fresh) continue;
-            ++route_hits;
-            const R previous{entry->second, r.v};
-            const double delta = cost(previous) - cost(r);
-            if (delta < -E) {
-                r.x = previous.x;
-                ++reused_orders;
-            } else if (delta > E) {
-                entry->second = r.x;
+            const auto entry = seen_orders.find(key);
+            if (entry != seen_orders.end()) {
+                ++route_hits;
+                const R previous{entry->second, r.v};
+                if (!single_visit(r) || cost(previous) < cost(r) - E) {
+                    r.x = previous.x;
+                    ++reused_orders;
+                    continue;
+                }
             }
+            improve_nodes_order(r);
+            seen_orders.insert_or_assign(key, r.x);
         }
     }
 
@@ -188,9 +222,8 @@ struct Search {
         vector<int> all(d.c.size());
         iota(all.begin(), all.end(), 0);
         auto base = pack_and_route(all);
-        // The initial solution seeds the memory without changing any route.
-        for (const auto& r : base)
-            if (r.x.size() > 1) seen_orders.emplace(eq::key(r.x, -1), r.x);
+        // The first incumbent must meet the same stop rule as reconstructions.
+        apply_cache(base);
         double base_cost = cost(base), best = base_cost;
         publish(base, best);
         Demon demon;
@@ -214,7 +247,7 @@ struct Search {
     }
 
     ~Search() {
-        cerr << "ILS_BR alpha=" << alpha << " iterations=" << iterations
+        cerr << "ILS_BR alpha=" << alpha << " order=local-permutation-v1 iterations=" << iterations
              << " upgrades=" << improvements << " downgrades=" << downgrades
              << " edges=" << edges_drawn << " merges=" << merges
              << " cache_hits=" << cache_hits << " route_hits=" << route_hits

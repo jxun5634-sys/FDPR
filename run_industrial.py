@@ -110,6 +110,8 @@ def collect(process, directory, job):
     elif (result.get("routing") != "native-" + job["method"] or "open_paths" in result
           or (directory / "OPEN_PATH_TABLE.json").exists()):
         raise ValueError(f"Expected the comparison solver's own routing in {directory}")
+    if job["method"] == "ils-br" and result.get("visit_order") != "local-permutation-v1":
+        raise ValueError(f"Expected independently verified ILS-BR route permutations in {directory}")
     return dict(job, routing=result["routing"], table_sha256=paths.get("table_sha256"),
                 build_seconds=paths.get("build_seconds"), cost=result["cost"], vehicles=result["vehicles"], best_at=result["best_at"],
                 process_seconds=result["process_elapsed_seconds"], audit_seconds=result["audit_seconds"],
