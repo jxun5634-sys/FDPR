@@ -1,4 +1,4 @@
-"""Collect in-budget improvements and replay the best fixed assignment in FDPR."""
+"""Collect in-budget improvements and validate layouts under the selected policy."""
 import json
 import math
 import re
@@ -98,12 +98,27 @@ def run_and_verify(args, command, env, orders, distances):
                   packing_policy="FDPR_COMBO", binary_sha256=sha(command[0]),
                   routing="native-" + args.method)
     diagnostics = stderr.read_text(errors="replace")
-    counts = re.findall(r"^COMBO (\d+) (\d+) (\d+) (\d+)$", diagnostics, re.M)
+    original = args.method == "ils-br" and getattr(args, "original_packing", False)
+    if original:
+        result["packing_policy"] = "ILS_BR_TP_BF_V1"
+        counts = re.findall(r"^ILS_BR_TP_BF_V1" + r" (\d+)" * 12 + "$", diagnostics, re.M)
+        if re.search(r"^COMBO ", diagnostics, re.M):
+            raise ValueError("Common packer used in original packing experiment")
+    else:
+        counts = re.findall(r"^COMBO (\d+) (\d+) (\d+) (\d+)$", diagnostics, re.M)
     if process.returncode or len(counts) != 1:
         result.update(status="solver_error", rejected=["Check stderr.log and rebuild the comparison solvers"])
         return result
-    queries, packed, unknown, area = map(int, counts[0])
+    queries, packed, unknown, area = map(int, counts[0][:4])
     result["loading"] = dict(queries=queries, packed=packed, unknown=unknown, area_reject=area)
+    if original:
+        tp, bf, nt, nb, a, b, cut, draws = map(int, counts[0][4:])
+        if not (cut <= 1 and tp == packed + unknown + cut and draws == tp + bf
+                and packed == a + b and b + unknown <= bf <= tp - a
+                and tp <= nt and bf <= nb):
+            raise ValueError("Invalid TP/BF accounting")
+        result["loading"].update(tp_calls=tp, bf_calls=bf, tp_trials=nt, bf_trials=nb,
+                                 tp_ok=a, bf_ok=b, interrupted=cut, beta_draws=draws)
     if best is None:
         return result
     audit_start = time.monotonic()
@@ -117,11 +132,19 @@ def run_and_verify(args, command, env, orders, distances):
                 raise ValueError("Rebuild ILS-BR with local route permutations")
             verify_ils_order(best, contract)
             result["visit_order"] = "local-permutation-v1"
-        replay, audit = certify(best, contract, Packing())
+        if original:
+            # verify() already checked the submitted coordinates. Retain these
+            # exact positions, never replace a loading by a different heuristic.
+            replay = best
+            audit = dict(submitted, certificate_source="ils_br_original_coordinates")
+            for route in replay["routes"]:
+                route["packing_policy"] = result["packing_policy"]
+        else:
+            replay, audit = certify(best, contract, Packing())
         if submitted["cost"] != audit["cost"] or any(
             a["rectangles"] != b["rectangles"] for a, b in zip(best["routes"], replay["routes"], strict=True)
         ):
-            raise ValueError("FDPR cost or coordinate replay mismatch")
+            raise ValueError("Cost or coordinate replay mismatch")
     except (ValueError, RuntimeError, IndexError, KeyError, TypeError) as error:
         result["rejected"].append(str(error))
         return result

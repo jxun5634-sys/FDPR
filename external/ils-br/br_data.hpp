@@ -109,10 +109,14 @@ static bool build_metric_mds(D&d){
     double rel=abs(sqrt(dx*dx+dy*dy)-delta[i][j])/delta[i][j];sumrel+=rel;maxrel=max(maxrel,rel);}
   d.mds_stress=beststress;d.mds_mape=sumrel/pairs;d.mds_max_rel=maxrel;return true;
 }
+#ifdef ILS_BR_ORIGINAL
+#include "original_loading.hpp"
+#else
 static bool pack(const vector<It>& items,const V& v,mt19937&) {
   eq::checkpoint();
   return unified_combo::pack(items,v.l,v.w,eq::last_layout);
 }
+#endif
 struct SingletonPackingUnknown : runtime_error {
   explicit SingletonPackingUnknown(int order)
     : runtime_error("singleton packing search returned UNKNOWN, order="+to_string(order)) {}

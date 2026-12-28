@@ -28,6 +28,15 @@ using Layout = std::vector<std::array<double,4>>;
 struct Route { std::vector<int> orders; int vehicle; Layout layout; };
 #ifdef FDPR_FOUR_METHODS
 inline const auto start = unified_combo::start();
+#elif defined(ILS_BR_ORIGINAL) && !defined(ILS_BR_TEST)
+// Same launch clock as the main comparison, without the common packer.
+inline const auto start = [] {
+    const char* t=std::getenv("EQ_STARTED");
+    const char* fixed=std::getenv("FDPR_FIXED_SUBORDERS");
+    if (!t || !fixed || std::string(fixed)!="1")
+        throw std::runtime_error("Requires fixed FDPR inputs and common budget clock");
+    return Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::stod(t))));
+}();
 #else
 inline const auto start = Clock::now();
 #endif

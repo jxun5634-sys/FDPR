@@ -65,7 +65,18 @@ The paper calls for randomly selected adjacent routes. This implementation order
 
 The initial solution and reconstructed routes both pass through a per-trial route cache. We implement the order improvement in Figure 3's `applyCache` step using full permutation search, our choice for the `improveNodesOrder` operation in [Juan et al. (2011), Figure 7](https://doi.org/10.1057/jors.2010.29). The papers do not specify an enumeration algorithm. For a packed vehicle we examine at most 4! orders, keep deliveries to each destination consecutive and minimize the open trip from the depot. Ties preserve the incoming order when it is legal and optimal. A cached optimum for the same set of fixed orders can replace a more expensive sequence or one that revisits a destination. This step preserves the vehicle, load and order count. It runs inside the search budget, with no advance table construction. The verifier independently enumerates the distinct destinations of each submitted route after the run.
 
-The common non-sequential FDPR loading rule replaces Figure 5's sequential packing heuristics and their packing-specific parameters. Positive layouts are cached by vehicle and membership. The original problem's sequential loading constraint is outside this industrial protocol.
+The main comparison uses the common non-sequential FDPR loading procedure. It caches successful layouts by vehicle and order set.
+
+#### Supplementary experiment with ILS-BR loading
+
+```bash
+python build.py ils-br-original
+python run.py ils-br --original-packing --input data/industrial/G01-class01 --seconds 30 --seed 2026092101 --output runs/ils-br-original-01
+```
+
+This opt-in executable implements the loading procedure in Figure 5 of Dominguez et al. (2016). It checks floor area and looks up successful loads by incoming customer sequence and vehicle type. On a miss, it tries biased-randomized Touching Perimeter (TP) first and calls biased-randomized Best Fit (BF) only if TP fails. Each heuristic call draws a new geometric parameter beta in (0.06, 0.24) and makes at most twice as many attempts as there are items. A failed search remains unresolved. The verifier checks the coordinates produced by the search directly.
+
+This is a reimplementation for unrestricted industrial loading with 90-degree rotation. We draw beta uniformly using a separate stream derived from the trial seed. We sample geometric ranks without replacement within each construction, redrawing out-of-range ranks. TP ranks items by decreasing area and maximizes contact among stable bottom-left placements. Ties favor lower y, lower x, then the input orientation. BF ranks items by fitting width and places the selected item at the left edge of the lowest available gap. These placement and tie-breaking choices specify implementation details left open by the paper. The fixed orders, costs, time limit and route search are the same as in the main ILS-BR comparison.
 
 ## Comparison methods
 

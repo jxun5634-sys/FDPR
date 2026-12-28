@@ -103,6 +103,8 @@ def native_command(args, orders, distances):
     if name == "sa":
         return common + [seed, "10000", seconds]
     if name == "ils-br":
+        if getattr(args, "original_packing", False):
+            common[0] = str(BUILD / "ils-br-original")
         return common + [seed]
     if name == "ms-br":
         return common + [seed, "0", str(math.ceil(args.seconds)), "1"]
@@ -181,6 +183,7 @@ def run_external(args, orders, distances):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("method", choices=METHODS)
+    parser.add_argument("--original-packing", action="store_true", help="ILS-BR supplement only, use TP then BF")
     parser.add_argument("--input", type=Path, default=REPO / "examples/toy")
     parser.add_argument("--geometry", type=Path, help="Optional complete road-distance matrix for MDS")
     parser.add_argument("--seconds", type=float, required=True)
@@ -188,6 +191,8 @@ def main():
     parser.add_argument("--workers", type=int, default=1, help="FDPR CPU count. Comparison methods use one CPU.")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.original_packing and args.method != "ils-br":
+        parser.error("--original-packing applies only to ils-br")
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("--seconds must be finite and positive")
     if not 0 <= args.seed <= 2147483647:
@@ -200,12 +205,15 @@ def main():
         args.geometry = args.geometry.resolve(strict=True)
     orders, distances, count = input_paths(args.input, args.method)
     required = [FDPR / "native/bin/decoder_fast.so"]
-    if args.method == "fdpr":
+    if args.original_packing:
+        required = [BUILD / "ils-br-original"]
+    elif args.method == "fdpr":
         required.extend(FDPR / "native/bin" / name for name in ("routeeval.so", "decoder_trace.so"))
     else:
         required.append(BUILD / args.method)
     if missing := [str(path) for path in required if not path.is_file()]:
-        parser.error("Missing build artifacts. Run python build.py. " + ", ".join(missing))
+        target = " ils-br-original" if args.original_packing else ""
+        parser.error(f"Missing build artifacts. Run python build.py{target}. " + ", ".join(missing))
     os.sched_setaffinity(0, cpus[:args.workers])
     args.output.mkdir(parents=True, exist_ok=False)
     save(args.output / "RUN.json", dict(method=args.method, seed=args.seed, case=str(args.input),

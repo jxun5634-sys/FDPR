@@ -1,6 +1,6 @@
 // Industrial adaptation of Dominguez et al. (JORS 2016, doi:10.1057/jors.2015.48).
 // Figures 3 and 4 define the search. The local ordering rule is documented in README.md.
-// The industrial loading rule replaces the sequential check in Figure 5.
+// Industrial loading is unrestricted. The supplemental build uses Figure 5.
 #include "br_data.hpp"
 
 namespace {
@@ -27,13 +27,20 @@ struct Demon {
 struct Search {
     D& d;
     mt19937 rng;
+#ifdef ILS_BR_ORIGINAL
+    ils_loading::Loader loader;
+#endif
     const vector<Edge> savings;
     geometric_distribution<int> rank{alpha};
     size_t iterations = 0, improvements = 0, downgrades = 0, cache_hits = 0;
     size_t edges_drawn = 0, merges = 0, route_hits = 0, reused_orders = 0;
     unordered_map<string, vector<int>> seen_orders;
 
-    Search(D& data, unsigned seed) : d(data), rng(seed), savings(savings_list(d)) {}
+    Search(D& data, unsigned seed) : d(data), rng(seed),
+#ifdef ILS_BR_ORIGINAL
+        loader(seed),
+#endif
+        savings(savings_list(d)) {}
 
     double cost(const R& route) const {
         const auto& first = d.c.at(route.x.at(0));
@@ -62,6 +69,9 @@ struct Search {
             if (weight > vehicle.q + E) continue;
             route.v = v;
             if (cost(route) + E >= upper) break;  // rates are increasing
+#ifdef ILS_BR_ORIGINAL
+            if (loader.check(route.x, v, items, vehicle, cache_hits)) return true;
+#else
             if (eq::layouts.count(eq::key(route.x, v))) {
                 ++cache_hits;
                 return true;
@@ -70,6 +80,7 @@ struct Search {
                 eq::remember(route.x, v);
                 return true;
             }
+#endif
         }
         return false;
     }

@@ -141,8 +141,13 @@ def build_fdpr(decoder_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("all", "fdpr", "external", "four", "main5"), nargs="?", default="all")
+    parser.add_argument("target", choices=("all", "fdpr", "external", "four", "main5", "ils-br-original"), nargs="?", default="all")
     target = parser.parse_args().target
+    if target == "ils-br-original":
+        flags = ["-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DILS_BR_ORIGINAL",
+                 "-include", str(EXTERNAL / "common/eq_runtime.hpp"), "-DNDEBUG"]
+        compile_target(BUILD / target, [EXTERNAL / "ils-br/ils_br.cpp"], flags)
+        return
     build_packing()
     if target in {"all", "external", "four", "main5"}:
         build_comparisons(target)
