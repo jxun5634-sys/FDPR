@@ -43,21 +43,17 @@ def build_packing():
         compile_target(BUILD / "packing" / library, [PACKING / s for s in sources], flags)
 
 
-def build_comparisons(target):
+def build_comparisons():
     """Build the industrial comparisons using the FDPR packing interface."""
     methods = [
         ("sa", "sa/sa_cds_2022_timed.cpp"),
-        ("hsa", "hsa/hsa_zhang_2018.cpp"),
         ("ms-br", "ms-br/ms_br.cpp"),
         ("ama", "ama/ama_budget.cpp"),
+        ("ils-br", "ils-br/ils_br.cpp"),
     ]
-    if target == "main5":
-        methods = [method for method in methods if method[0] != "hsa"]
-    if target != "four":
-        methods.append(("ils-br", "ils-br/ils_br.cpp"))
     for name, source in methods:
         flags = ["-std=c++20", "-O3" if name == "ama" else "-O2", "-ffp-contract=off",
-                 "-pthread", "-DFDPR_FOUR_METHODS", "-include", str(EXTERNAL / "common/combo_items.hpp")]
+                 "-pthread", "-DFDPR_TRACK_PACKING", "-include", str(EXTERNAL / "common/combo_items.hpp")]
         if name in {"ama", "ms-br", "ils-br"}:
             headers = "ama" if name == "ama" else "common"
             flags.extend(["-include", str(EXTERNAL / headers / "eq_runtime.hpp")])
@@ -65,29 +61,23 @@ def build_comparisons(target):
             flags.append("-DNDEBUG")
         compile_target(BUILD / name, [EXTERNAL / source], flags, ["-ldl"])
 
-
-def build_external():
     base = ["-O2", "-DNDEBUG", "-pthread"]
     shared = [*base, "-I" + str(EXTERNAL / "common"), "-include", str(EXTERNAL / "common/eq_runtime.hpp")]
     compile_target(BUILD / "hybrid-psi", [EXTERNAL / "hybrid-psi/hybrid_psi.cpp"],
                    ["-std=c++20", *shared], ["-ldl"])
-    for name, entry, vendor_path, options in (
-        ("hgs-bc", "santini_main.cpp", "santini-paper/src", ["-std=c++17", "-DBATCH_MODE"]),
-        ("pyvrp", "wouda_main.cpp", "pyvrp-paper/cpp", ["-std=c++20", "-DPYVRP_DOUBLE_PRECISION", "-DPYVRP_NO_TIME_WINDOWS"]),
-    ):
-        modern = EXTERNAL / name
-        vendor = modern / "vendor" / vendor_path
-        compile_target(
-            BUILD / name, [modern / "src" / entry, *sorted(vendor.rglob("*.cpp"))],
-            [*shared, *options, "-I" + str(vendor)], ["-ldl"],
-        )
+    hgs = EXTERNAL / "hgs-bc"
+    vendor = hgs / "vendor/santini-paper/src"
+    compile_target(
+        BUILD / "hgs-bc", [hgs / "src/santini_main.cpp", *sorted(vendor.rglob("*.cpp"))],
+        [*shared, "-std=c++17", "-DBATCH_MODE", "-I" + str(vendor)], ["-ldl"],
+    )
     for name, entry in (
         ("ils-sp", "modern/src/ils_cycle_main.cpp"),
         ("vns", "modern/src/vns_multistart_main.cpp"),
     ):
         source = EXTERNAL / name
         flags = ["-std=c++17", "-O3", "-ffp-contract=off", "-include", str(source / "eq_runtime.hpp")]
-        flags.extend("-I" + str(p) for p in (source, source / "modern/include", source / "packing"))
+        flags.extend("-I" + str(p) for p in (source, source / "modern/include", source / "packing", EXTERNAL / "common"))
         compile_target(
             BUILD / name, [source / entry], flags,
             ["-lCbcSolver", "-ldl"] if name == "ils-sp" else ["-ldl"],
@@ -96,7 +86,7 @@ def build_external():
 
 def build_trace():
     source = NATIVE / "own/official/build_decoder"
-    names = ("poc_eval_bridge_pruned.cpp", "problems_pruned.cpp", "car.cpp", "matrix.cpp", "OrderData.cpp", "PackingStrategy.cpp")
+    names = ("poc_eval_bridge_pruned.cpp", "problems_pruned.cpp", "car.cpp", "OrderData.cpp", "PackingStrategy.cpp")
     flags = ["-std=c++20", "-O2", "-DNDEBUG", "-fPIC", "-shared", "-msse4.1", "-D__declspec(x)=", "-DFINAL_SKYLINE_DOWNSIZE"]
     with TemporaryDirectory(prefix="fdpr-trace-") as scratch:
         tree = Path(scratch)
@@ -121,7 +111,7 @@ def build_fdpr(decoder_only=False):
         ("routeeval.so", "route_eval_bridge.cpp", "problems.cpp", "build_routeeval"),
     ):
         source = NATIVE / "own/official" / folder
-        sources = [source / n for n in (bridge, problems, "car.cpp", "matrix.cpp", "OrderData.cpp", "PackingStrategy.cpp")]
+        sources = [source / n for n in (bridge, problems, "car.cpp", "OrderData.cpp", "PackingStrategy.cpp")]
         if folder == "build_decoder":
             sources.append(integration / "build_open_paths.cpp")
         extra = ["-DFINAL_SKYLINE_DOWNSIZE"] if folder == "build_decoder" else []
@@ -141,7 +131,7 @@ def build_fdpr(decoder_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("all", "fdpr", "external", "four", "main5", "ils-br-original"), nargs="?", default="all")
+    parser.add_argument("target", choices=("all", "fdpr", "external", "ils-br-original"), nargs="?", default="all")
     target = parser.parse_args().target
     if target == "ils-br-original":
         flags = ["-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DILS_BR_ORIGINAL",
@@ -149,11 +139,9 @@ def main():
         compile_target(BUILD / target, [EXTERNAL / "ils-br/ils_br.cpp"], flags)
         return
     build_packing()
-    if target in {"all", "external", "four", "main5"}:
-        build_comparisons(target)
     if target in {"all", "external"}:
-        build_external()
-    build_fdpr(decoder_only=target in {"external", "four"})
+        build_comparisons()
+    build_fdpr(decoder_only=target == "external")
 
 
 if __name__ == "__main__":

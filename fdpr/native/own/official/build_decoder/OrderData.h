@@ -46,16 +46,13 @@ public:
 public:
     void Initial(cartype type1);
     bool NeedDivision(cartype type1);
-    car SelectEmptyCar(vector<cartype> CarTypeVec, vector<car>& CarSequence);  //应该在此处插入order 和 car 吗？
     car SelectEmptyCar(vector<cartype> CarTypeVec, vector<car>& CarSequence, int num, double& total_cost, const vector<distancedata>& DistanceVec = vector<distancedata>());
     void UpdateThisOrder(int sum = 0, double taoTotuo = 0);
 
 
-    vector<car> SelectOneUsedCar(vector<car>& CarSequence);   //假如可拼车订单一个新车放不下，先开一辆新车，再插空
     vector<car> SelectOneUsedCar(vector<car>& CarSequence, int num);
 
     car TraverseAllType(vector<car>& CarSequence, vector<cartype> CarTypeVec, int num, double& total_cost, const vector<distancedata>& DistanceVec = vector<distancedata>());
-    car TraverseAllType_o(vector<car>& CarSequence, vector<cartype> CarTypeVec, int num, double& total_cost, const vector<distancedata>& DistanceVec = vector<distancedata>());
     car TraverseAllType(vector<cartype> CarTypeVec);
     car FindMinCost(const vector<distancedata>& DistanceVec, vector<car>& AvailableCarSeq, double& total_cost);
 };

@@ -13,9 +13,8 @@ from tempfile import TemporaryDirectory
 
 from fdpr.campaign import REPO, ROOT as FDPR, environment, save, setup, sha
 
-METHODS = ("fdpr", "sa", "ms-br", "ama", "ils-br", "hsa", "hybrid-psi", "hgs-bc", "pyvrp", "ils-sp", "vns")
-UNIFIED_METHODS = ("sa", "hsa", "ms-br", "ama", "ils-br")
-MAIN_METHODS = ("fdpr", "ama", "ms-br", "sa", "ils-br")
+METHODS = ("fdpr", "sa", "ms-br", "ils-br", "ama", "hybrid-psi", "hgs-bc", "ils-sp", "vns")
+UNIFIED_METHODS = ("sa", "ms-br", "ils-br", "ama")
 BUILD = REPO / "build"
 
 
@@ -55,7 +54,7 @@ def run_fdpr(args, order_count):
                           ("decoder_trace.so", "poc_context_create_exact"),
                           ("routeeval.so", "route_context_create_exact")):
         if not hasattr(ctypes.CDLL(str(FDPR / "native/bin" / binary)), entry):
-            raise RuntimeError(f"Stale {binary}. Run python build.py main5")
+            raise RuntimeError(f"Stale {binary}. Run python build.py fdpr")
     env = environment(args.workers)
     job = dict(input_dir=str(args.input), fixed_order_count=order_count, budget=args.seconds,
                seed=args.seed, workers=args.workers, active_starts=min(6, args.workers),
@@ -110,16 +109,11 @@ def native_command(args, orders, distances):
         return common + [seed, "0", str(math.ceil(args.seconds)), "1"]
     if name == "ama":
         return common + [seed, "0", "0.8", "-0.2"]
-    if name == "hsa":
-        return common + ["--seconds", seconds, "--seed", seed, "--packing-m", "100",
-                         "--temperature", "0.5", "--cooling", "0.93",
-                         "--initial-alpha", "1000", "--initial-beta", "1000"]
     if name == "hybrid-psi":
         return common + [seed, "100", "100"]
-    if name in {"hgs-bc", "pyvrp"}:
-        command = common + ["--seed", seed, "--mds-distance", str(geometry),
-                            "--output", str(args.output / "native.json")]
-        return command + ["--single-thread-score", "2462"] if name == "pyvrp" else command
+    if name == "hgs-bc":
+        return common + ["--seed", seed, "--mds-distance", str(geometry),
+                         "--output", str(args.output / "native.json")]
     return common + [seed, "0"]
 
 
@@ -129,6 +123,7 @@ def run_external(args, orders, distances):
     events = args.output / "events"
     events.mkdir()
     env = environment(1)
+    env.pop("FDPR_OPEN_PATH_TABLE", None)
     env.update(EQ_EVENTS=str(events), EQ_SECONDS=str(args.seconds),
                EQ_PROGRESS=str(args.output / "PROGRESS.json"),
                EQ_GEOMETRY=str(args.geometry or distances))
@@ -164,10 +159,15 @@ def run_external(args, orders, distances):
     from verify_run import Packing, certify
 
     rejected = []
+    audit_start = time.monotonic()
     contract = load_contract(orders, distances)
     packing = Packing()
     result = dict(method=method, status="no_verified_incumbent", process_returncode=process.returncode,
+                  routing="native-" + method, binary_sha256=sha(command[0]),
                   process_elapsed_seconds=elapsed, incumbent_events=len(candidates), rejected=rejected)
+    if process.returncode:
+        result.update(status="solver_error", rejected=["Check stderr.log and stdout.log"])
+        return result
     for event in sorted(candidates, key=lambda item: item["cost"]):
         try:
             event, audit = certify(event, contract, packing)
@@ -175,7 +175,9 @@ def run_external(args, orders, distances):
             rejected.append(str(error))
             continue
         save(args.output / "BEST_CERTIFIED.json", dict(event=event, audit=audit))
-        result.update(status="verified", cost=audit.get("cost", event["cost"]), cost_units="CNY")
+        result.update(status="verified", cost=audit["cost"], cost_units="CNY", vehicles=audit["routes"],
+                      items=audit["rectangles"], coordinate_replay=True, audit_seconds=time.monotonic() - audit_start,
+                      best_at=event.get("solver_elapsed_seconds", event.get("seconds")))
         break
     return result
 
@@ -184,7 +186,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("method", choices=METHODS)
     parser.add_argument("--original-packing", action="store_true", help="ILS-BR supplement only, use TP then BF")
-    parser.add_argument("--input", type=Path, default=REPO / "examples/toy")
+    parser.add_argument("--input", type=Path, default=REPO / "data/industrial/G01-class01")
     parser.add_argument("--geometry", type=Path, help="Optional complete road-distance matrix for MDS")
     parser.add_argument("--seconds", type=float, required=True)
     parser.add_argument("--seed", type=int, default=2026092101)

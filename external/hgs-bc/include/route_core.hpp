@@ -1,5 +1,5 @@
 #pragma once
-#include "legacy_industrial.hpp"
+#include "industrial.hpp"
 #include "mshprp_packing_adapter.hpp"
 #include <array>
 #include <chrono>

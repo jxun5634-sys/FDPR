@@ -1,12 +1,12 @@
 #pragma once
 #include "combo_core.hpp"
-#ifdef FDPR_FOUR_METHODS
+#ifdef FDPR_TRACK_PACKING
 #include <cstdio>
 #include <chrono>
 #endif
 
 namespace unified_combo {
-#ifdef FDPR_FOUR_METHODS
+#ifdef FDPR_TRACK_PACKING
 // The launcher records CLOCK_MONOTONIC before spawning the solver on Linux.
 inline std::chrono::steady_clock::time_point start(){
  const char* t=std::getenv("EQ_STARTED");
@@ -27,7 +27,7 @@ template<class Items> bool pack(const Items& items,double length,double width,La
  std::vector<std::array<int,2>> dims;
  for(const auto& item:items)dims.push_back({combo::cm(item.l),combo::cm(item.w)});
  combo::Layout raw;layout.clear();
-#ifdef FDPR_FOUR_METHODS
+#ifdef FDPR_TRACK_PACKING
  if(dims.empty())throw std::logic_error("Empty load");
  ++calls.queries;
  long long area=0; for(auto a:dims) area+=1LL*a[0]*a[1];
@@ -36,7 +36,7 @@ template<class Items> bool pack(const Items& items,double length,double width,La
  if(dims.empty())return false;
 #endif
  bool ok=combo::pack(dims,combo::cm(length),combo::cm(width),raw);
-#ifdef FDPR_FOUR_METHODS
+#ifdef FDPR_TRACK_PACKING
  if(ok)++calls.packed;else ++calls.unknown;
 #endif
  if(ok)for(auto p:raw)layout.push_back({p[1]/100.0,p[0]/100.0,p[3]/100.0,p[2]/100.0});

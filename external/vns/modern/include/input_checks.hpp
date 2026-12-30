@@ -1,5 +1,5 @@
 #pragma once
-#include "legacy_industrial.hpp"
+#include "industrial.hpp"
 #include <cctype>
 #include <set>
 #include <stdexcept>

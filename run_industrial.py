@@ -1,4 +1,4 @@
-"""Check or repeat the five-method industrial comparison on Linux."""
+"""Check or run FDPR and eight comparison methods on 48 industrial cases."""
 import argparse
 import csv
 import json
@@ -10,7 +10,7 @@ import sys
 import time
 
 from fdpr.campaign import REPO, save, setup, sha
-from run import MAIN_METHODS, input_paths
+from run import METHODS, input_paths
 
 DATA = REPO / "data/industrial"
 SEEDS = range(2026092101, 2026092111)
@@ -60,7 +60,7 @@ def make_plan(cases):
              distance_sha=case["distances_sha256"])
         for repeat, seed in enumerate(SEEDS, 1)
         for case in cases
-        for method in MAIN_METHODS
+        for method in METHODS
     ]
 
 
@@ -80,11 +80,14 @@ def launch(job, directory, cpu):
 
 
 def collect(process, directory, job):
+    from verify_run import PACKING_POLICY
+
     if process.wait():
         raise RuntimeError(f"Run failed. Check {directory}")
     result = json.loads((directory / "RESULT.json").read_bytes())
     run = json.loads((directory / "RUN.json").read_bytes())
     if (result["status"] != "verified" or not result["coordinate_replay"]
+            or result["packing_policy"] != PACKING_POLICY or run["packing_policy"] != PACKING_POLICY
             or result["rejected"] or not 0 <= result["best_at"] <= job["budget"]
             or (result["process_returncode"] and not (job["method"] == "fdpr"
                 and result["process_returncode"] == -9 and result["budget_stop"]))
@@ -177,7 +180,7 @@ def main():
     jobs = make_plan(cases)
     save(output / "PLAN.json", jobs)
     samples = []
-    for method in MAIN_METHODS:
+    for method in METHODS:
         job = dict(next(j for j in jobs if j["method"] == method), seed=314159, budget=30 if method == "fdpr" else 4, id="check_" + method,
                    repeat=0)
         directory = output / "checks" / method

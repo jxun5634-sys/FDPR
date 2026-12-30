@@ -53,7 +53,7 @@ def run_and_verify(args, command, env, orders, distances):
             best = event
 
     def collect(stream, final=False):
-        if args.method in {"sa", "hsa"}:
+        if args.method == "sa":
             while True:
                 offset = stream.tell()
                 line = stream.readline()

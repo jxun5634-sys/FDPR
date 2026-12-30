@@ -1,16 +1,13 @@
-"""Fresh equal-time A1/A2/A3, n-stall, and the original six-start dispatcher."""
+"""Run the FDPR multistart search and route-pool refinement."""
 from pathlib import Path
 import json, os, subprocess, sys, time, types
-from campaign import ROOT,KERNEL,OLD,F,MS,setup,save,sha
+from campaign import ROOT,KERNEL,MS,setup,save,sha
 setup()
 from budget_clock import BudgetClock,instrument_events
 
 def driver_and_dispatch(clock):
     # Exclude only result verification from the search budget.
-    source=(F/'full_primal_driver.py').read_text()
-    driver=types.ModuleType('campaign_full_primal_driver');driver.__file__=str(F/'full_primal_driver.py')
-    sys.modules[driver.__name__]=driver
-    exec(compile(source,driver.__file__,'exec'),driver.__dict__)
+    import run_ms_hrpr as driver
     source=(ROOT/'original_rolling_multistart.py').read_text()
     before='    decoder = PocContext(dll, distance, orders, max_orders_per_vehicle=order_limit)'
     assert source.count(before)==1

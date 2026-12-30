@@ -172,89 +172,6 @@ void orderdata::UpdateThisOrder(int sum, double taoTotuo)
     }
 }
 
-car orderdata::SelectEmptyCar(vector<cartype> CarTypeVec, vector<car>& CarSequence) //cartype �ɴ�С����
-{
-    int* StrategyResult;
-    car firstcar, secondcar;
-    double tao2tuo;
-    if (!this->carshareflag) //��ֹƴ��
-    {
-        if (this->devisionflag) //��Ҫ��װ
-        {
-            StrategyResult = PackageStrategySelect(CarTypeVec[3], *this);
-            //  ����Ҫ��������ֻ�ܰ��ײ�� 
-            tao2tuo = double(this->tuonum) / double(this->taonum);
-            UpdateThisOrder(StrategyResult[0], tao2tuo);
-            firstcar = car(CarTypeVec[3]);
-            firstcar.UpdateCapacity(*this);
-            //�˴�����ֱ����UpdateCapacity ����
-            CarSequence.push_back(firstcar);
-            //  ����ʣ�����˴��ٶ�һ���������ֻ��װ����
-            secondcar = TraverseAllType(CarTypeVec);
-            CarSequence.push_back(secondcar);
-        }
-        else if (!this->devisionflag) // �����װ
-        {
-            firstcar = TraverseAllType(CarTypeVec);
-            CarSequence.push_back(firstcar);
-            secondcar = firstcar;
-        }
-        else
-            std::cout << "-------------������" << this->ordernum << "devisionflag δ����-----------------";
-    }
-    else if (this->carshareflag) // ����ƴ��
-    {
-        if (this->devisionflag) //������Ҫ��װ�Ŀ�ƴ����������ǰ���õĲ������ȿ�һ�����ĳ��ٽ�ʣ�µĲ�����³�
-        {
-            if (!this->divided_flag) //��û�з�װ������ѡһ���ճ����ѱ�־λ��1
-            {
-                StrategyResult = PackageStrategySelect(CarTypeVec[0], *this);
-                //����Ҫ��������ֻ�ܰ��ײ�� 
-                tao2tuo = double(this->tuonum) / double(this->taonum);
-                UpdateThisOrder(StrategyResult[0], tao2tuo);
-                firstcar = car(CarTypeVec[0]);
-                firstcar.UpdateCapacity(*this, StrategyResult[1]);
-                CarSequence.push_back(firstcar);
-                secondcar = firstcar;
-            }
-            else
-            {
-                secondcar = TraverseAllType(CarTypeVec);
-            }
-        }
-        else if (!this->devisionflag) // �����װ
-        {
-            secondcar = TraverseAllType(CarTypeVec); // ���������װ�Ŀ�ƴ���Ķ�������Ҫ�жϿճ��;ɳ��ĸ��ɱ����ͣ�����ҵ��ճ�����ֱ��ѡ����Ӧ�ȽϺ���ȷ������
-            //firstcar.UpdateCapaciity(*this);
-        }
-        else
-            std::cout << "-------------������" << this->ordernum << "devisionflagδ����-----------------";
-    }
-    else
-        std::cout << "-------------������" << this->ordernum << "carshareflagδ����-----------------";
-
-    return secondcar;
-}
-
-vector<car> orderdata::SelectOneUsedCar(vector<car>& CarSequence)
-{
-    int sum;
-    vector<car> AvailableCarSeq;
-    for (vector<car>::iterator iter = CarSequence.begin(); iter != CarSequence.end(); iter++)
-    {
-        if (!iter->FullFlag)
-        {
-            sum = PackageStrategy2(*iter, *this);
-            if (sum >= this->tuoleft)
-            {
-                AvailableCarSeq.push_back((*iter));
-            }
-        }
-    }
-    return AvailableCarSeq;
-}
-
-// -----------------------------------------------------�������޸ĺ�SelectEmptyCar--------------------------------------------------
 car orderdata::SelectEmptyCar(vector<cartype> CarTypeVec, vector<car>& CarSequence, int num, double& total_cost, const vector<distancedata>& DistanceVec) //cartype �ɴ�С����
 {
     int* StrategyResult;
@@ -307,19 +224,11 @@ car orderdata::SelectEmptyCar(vector<cartype> CarTypeVec, vector<car>& CarSequen
             else
             {
                 secondcar = TraverseAllType(CarSequence, CarTypeVec, 1, total_cost, DistanceVec);
-                //secondcar = TraverseAllType_o(CarSequence, CarTypeVec, 1, total_cost, DistanceVec);
-                //int sum;
-                //int sum;
-                //sum = SkylineStrategy(secondcar);
             }
         }
         else if (!this->devisionflag) // �����װ
         {
             secondcar = TraverseAllType(CarSequence, CarTypeVec, 1, total_cost); // ���������װ�Ŀ�ƴ���Ķ�������Ҫ�жϿճ��;ɳ��ĸ��ɱ����ͣ�����ҵ��ճ�����ֱ��ѡ����Ӧ�ȽϺ���ȷ������
-            //secondcar = TraverseAllType_o(CarSequence, CarTypeVec, 1, total_cost, DistanceVec);
-            //int sum;
-            //int sum;
-            //sum = SkylineStrategy(secondcar);
         }
         else
             std::cout << "-------------������" << this->ordernum << "devisionflagδ����-----------------";
@@ -904,62 +813,6 @@ car  orderdata::TraverseAllType(vector<car>& CarSequence, vector<cartype> CarTyp
     }
 }
 // -----------------------------------------------------������ԭ����TraverseAllType--------------------------------------------------
-car  orderdata::TraverseAllType_o(vector<car>& CarSequence, vector<cartype> CarTypeVec, int num, double& total_cost, const vector<distancedata>& DistanceVec)
-{
-    int sum = 0;
-    bool packed_flag = 0;
-    for (vector<cartype>::reverse_iterator r_iter = CarTypeVec.rbegin(); r_iter != CarTypeVec.rend(); r_iter++) //�˴��Ƿ������
-    {
-        if (r_iter->maxload >= this->weightleft)
-        {
-            car thiscar(*r_iter);
-            sum = SkylineStrategy(thiscar, *this);
-            if (sum >= this->tuoleft)
-            {
-                packed_flag = 1;
-                return thiscar;
-            }
-        }
-    }
-
-    if (!packed_flag)    //�ж�����������³�����װ���� E270050
-    {
-        while (sum < this->tuoleft)
-        {
-            double tao2tuo = double(this->tuonum) / double(this->taonum);
-            car thiscar(CarTypeVec[0]);
-            sum = SkylineStrategy(thiscar, *this);
-            this->UpdateThisOrder(sum, tao2tuo);
-            if (sum != this->tuo_last_packed)
-            {
-                sum = SkylineStrategy(thiscar, *this, this->tuo_last_packed);// �����װ��������˵�����ײ��ʱ����������װ�Ĳ���������
-            }
-            thiscar.UpdateCapacity(*this, bool(0));
-            double distance = GetDistance(DistanceVec, this->start, this->end);
-            total_cost += distance * thiscar.thiscartype.cost;
-            thiscar.order_cost.push_back(distance * thiscar.thiscartype.cost);
-            CarSequence.push_back(thiscar);
-        }
-
-        for (vector<cartype>::reverse_iterator r_iter = CarTypeVec.rbegin(); r_iter != CarTypeVec.rend(); r_iter++) //�˴��Ƿ������
-        {
-            if (r_iter->maxload >= this->weightleft)
-            {
-                car thiscar(*r_iter);
-                sum = SkylineStrategy(thiscar, *this);
-                if (sum >= this->tuoleft)
-                {
-                    packed_flag = 1;
-                    return thiscar;
-                }
-            }
-        }
-    }
-    //car thiscar(CarTypeVec[0]);
-    //int sum = this->SkylineStrategy(thiscar);
-    //return thiscar;
-}
-// ===================== ���޸Ĵ˺���������ȫ�ֹ�ϣ����������1�Σ� =====================
 car orderdata::FindMinCost(const vector<distancedata>& DistanceVec, vector<car>& AvailableCarSeq, double& total_cost)
 {
     int count = 0;

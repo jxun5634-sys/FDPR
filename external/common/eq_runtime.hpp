@@ -26,7 +26,7 @@ namespace eq {
 using Clock = std::chrono::steady_clock;
 using Layout = std::vector<std::array<double,4>>;
 struct Route { std::vector<int> orders; int vehicle; Layout layout; };
-#ifdef FDPR_FOUR_METHODS
+#ifdef FDPR_TRACK_PACKING
 inline const auto start = unified_combo::start();
 #elif defined(ILS_BR_ORIGINAL) && !defined(ILS_BR_TEST)
 // Same launch clock as the main comparison, without the common packer.

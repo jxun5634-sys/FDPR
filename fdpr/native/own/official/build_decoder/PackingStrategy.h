@@ -59,20 +59,10 @@ void RotateThisBin(orderdata& this_order);
 
 void GetUpdatedLines(vector<sky_line>& LinesVec);
 
-void PrintSkyLines(const vector<sky_line>& LinesVec);
-
-void PrintSkyPoints(const vector<sky_line_point>& CandidatePointVec);
-
 int SkylineStrategy(car& car1, orderdata& this_order, int sum = 0);
 
 
 int PackageStrategy1(cartype car_type, orderdata& this_order);  // 针对空车
 int PackageStrategy2(cartype car_type, orderdata& this_order);  // 针对空车
-int PackageStrategy3(cartype car_type, orderdata& this_order);
-
-int PackageStrategy1(car car1, orderdata& this_order);   // 针对已使用车的重载
-int PackageStrategy2(car car1, orderdata& this_order);   // 针对已使用车的重载
-int PackageStrategy3(car car1, orderdata& this_order);   // 针对已使用车的重载
-
 
 int* PackageStrategySelect(cartype car_type, orderdata& this_order);
